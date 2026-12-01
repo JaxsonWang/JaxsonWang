@@ -79,8 +79,12 @@ hosts:
   services.googleapis.cn: services.googleapis.com
   google.cn: google.com
 
-direct-dns: &direct-dns ['https://dns.alidns.com/dns-query#全球直连', 'https://doh.pub/dns-query#全球直连&h3=false']
-proxy-dns: &proxy-dns ['https://cloudflare-dns.com/dns-query#代理DNS&disable-ipv6=true', 'https://dns.google/dns-query#代理DNS&ecs=8.8.8.8/24&ecs-override=true&disable-ipv6=true','https://dns.quad9.net/dns-query#代理DNS&ecs=9.9.9.9/24&ecs-override=true', 'https://1.1.1.1/dns-query#代理DNS&disable-ipv6=true']
+# 国内直连 DNS：默认使用全国通用的低延迟 UDP，路由器 CPU 负载更低、冷查询更快；
+# 建议把本省运营商本地 DNS（如江苏联通 221.6.4.66）加在最前面以获得最低延迟；
+# 若担心运营商明文劫持，也可改回 DoH：['119.29.29.29#全球直连', 'https://doh.pub/dns-query#全球直连&h3=false']
+direct-dns: &direct-dns ['119.29.29.29#全球直连', '180.184.1.1#全球直连', '223.5.5.5#全球直连']
+# 代理 DNS：精简为 2 路主流 DoH，去掉重复项、Quad9 及固定美国 ECS，减轻路由器并发压力并按代理落地就近解析 CDN
+proxy-dns: &proxy-dns ['https://1.1.1.1/dns-query#代理DNS&disable-ipv6=true', 'https://dns.google/dns-query#代理DNS&disable-ipv6=true']
 # uk-wifi-call-dns: &uk-wifi-call-dns ['https://cloudflare-dns.com/dns-query#英国优选&disable-ipv6=true', 'https://dns.google/dns-query#英国优选&disable-ipv6=true']
 dns:
   enable: true
@@ -105,13 +109,16 @@ dns:
     - RULE-SET,socialmedia,fake-ip
     - RULE-SET,gits,fake-ip
     - RULE-SET,google,fake-ip
+    - RULE-SET,apple-tv,fake-ip
     - RULE-SET,apple-cn,real-ip
     - RULE-SET,proxy,fake-ip
     - RULE-SET,cn,real-ip
     - MATCH,fake-ip
+  # 仅用于解析上游 DoH 域名，建议与 direct-dns 保持一致或优先填写本省运营商 DNS
   default-nameserver:
+    - 119.29.29.29
+    - 180.184.1.1
     - 223.5.5.5
-    - 1.2.4.8
   proxy-server-nameserver: *direct-dns
   direct-nameserver: *direct-dns
   nameserver: *proxy-dns
@@ -124,6 +131,7 @@ dns:
     'rule-set:socialmedia': *proxy-dns
     'rule-set:gits': *proxy-dns
     'rule-set:google': *proxy-dns
+    'rule-set:apple-tv': *proxy-dns
     'rule-set:apple-cn': *direct-dns
     # 'rule-set:uk_wifi_call': *uk-wifi-call-dns
     'rule-set:proxy': *proxy-dns
