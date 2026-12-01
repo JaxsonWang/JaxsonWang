@@ -67,7 +67,6 @@ sniffer:
     QUIC: { ports: [443, 8443] }
   force-domain: ["*.v2ex.com"]
   skip-domain: ['rule-set:private']
-  skip-src-address: ['rule-set:private_ip']
   skip-dst-address: ['rule-set:private_ip']
 
 hosts:
