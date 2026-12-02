@@ -186,7 +186,7 @@ proxy-groups:
   # 只使用 use 指定的订阅；将 AirProxy3 改为 proxy-providers 中的名称即可
   # 覆盖自动组的 include-all，避免混入其他订阅和本地节点；组名改动时同步更新引用
   - { name: 机场优选, <<: *auto, include-all: false, use: [AirProxy3], icon: 'https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Airport.png' }
-  - { name: 手动选择, type: select, include-all: true, exclude-type: 'direct|reject', exclude-filter: 'HomeWG|拒绝连接|IPV4|IPV6', icon: 'https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Static.png' }
+  - { name: 手动选择, type: select, include-all: true, exclude-type: 'direct|reject', exclude-filter: '^HomeWG$', icon: 'https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Static.png' }
 
 
 domain_mrs: &domain_mrs { type: http, interval: 86400, proxy: Gits, behavior: domain, format: mrs }
@@ -312,9 +312,9 @@ rules:
   # 4. 地域解析兜底
   # 仅在这里解析未命中域名规则的连接，用于中国大陆 IP 直连判断
   - RULE-SET,cn_ip,全球直连
-  - *quic
 
   # 5. 最终兜底
+  - SUB-RULE,(NETWORK,udp),sub-fallback
   - MATCH,漏网之鱼
 
 sub-rules:
@@ -329,3 +329,4 @@ sub-rules:
   sub-cdn: [*quic,'MATCH,CDN']
   # sub-uk-wifi-call: [*quic,'MATCH,UK Wi-Fi Call']
   sub-proxy: [*quic,'MATCH,节点选择']
+  sub-fallback: [*quic,'MATCH,漏网之鱼']
