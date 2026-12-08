@@ -153,7 +153,7 @@ select: &select { type: select, proxies: [节点选择,手动选择,落地节点
 auto: &auto { type: url-test, expected-status: 204, interval: 600, timeout: 5000, max-failed-times: 2, lazy: false, include-all: true, tolerance: 30, empty-fallback: REJECT, hidden: false, exclude-type: 'direct|reject', exclude-filter: 'HomeWG' }
 
 proxy-groups:
-  - { name: 全球直连, type: select, proxies: [DIRECT,IPV4优先,IPV6优先,仅IPV4,仅IPV6], icon: 'https://github.com/DustinWin/ruleset_geodata/releases/download/icons/direct.png' }
+  - { name: 全球直连, type: select, proxies: [DIRECT,IPV4优先,IPV6优先,仅IPV4,仅IPV6], url: 'https://connectivitycheck.platform.hicloud.com/generate_204', expected-status: 204, icon: 'https://github.com/DustinWin/ruleset_geodata/releases/download/icons/direct.png' }
   - { name: 回家模式, type: select, proxies: [全球直连,HomeWG], icon: 'https://github.com/DustinWin/ruleset_geodata/releases/download/icons/pass.png' }
   - { name: 前置节点, type: select, proxies: [DIRECT], include-all-providers: true, exclude-filter: 'HomeWG|家宽|住宅', icon: 'https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Final.png' }
   - { name: 落地节点, type: select, include-all: true, exclude-type: 'direct|reject', exclude-filter: '^HomeWG$', icon: 'https://cdn.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Airport.png' }
