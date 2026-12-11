@@ -7,7 +7,7 @@ use tun::AbstractDevice;
 #[command(author, version, about, long_about = None)]
 struct Args {
     /// Name of the TUN interface
-    #[arg(short, long, default_value = "sidestore")]
+    #[arg(short, long, default_value = "loopback")]
     tun_name: String,
 }
 

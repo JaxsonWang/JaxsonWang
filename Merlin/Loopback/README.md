@@ -4,20 +4,20 @@
 
 本插件只为回环建立 `ssloop0` TUN 接口，普通上网继续使用现有 Magic Catling 2，首次安装默认停用
 
-软件中心简介为「为 SideStore、LiveContainer 提供局域网回环，手机无需另开回环 VPN」
+软件中心简介为「为局域网内的侧载应用提供本机回环，手机无需另开回环 VPN」
 
-当前版本为 `0.1.6`，目标环境是 RT-AX86U、Merlin 388.11、Linux 4.1.52、带 Koolshare 软件中心，`0.1.3` 已确认进程运行、接口启动和多行日志显示，手机刷新结果尚未确认
+当前版本为 `0.1.9`，目标环境是 RT-AX86U、Merlin 388.11、Linux 4.1.52、带 Koolshare 软件中心，`0.1.3` 已确认进程运行、接口启动和多行日志显示，手机刷新结果尚未确认
 
 操作成功信息写入带时间的日志，操作期间按钮显示进度，失败时仍在页面提示，日志已展开时会在操作后更新，收起时不会自动展开
 
 ## 安装和使用
 
-1. 下载 [最新离线安装包](release/loopback-0.1.6-ax86u.tar.gz)，在软件中心的「离线安装」上传
+1. 下载 [最新离线安装包](release/loopback-0.1.9-ax86u.tar.gz)，在软件中心的「离线安装」上传
 2. 从软件中心打开「回环助手」，勾选「启用回环」，点击「应用设置」
 3. 手机连接主 LAN Wi-Fi，在 SideStore 的连接设置中使用设备地址 `10.7.0.1`，若版本提供「Use Local VPN」，关闭该选项
 4. 手动刷新一个应用，确认成功且有效期延长
 
-从旧版本升级时直接覆盖安装 `0.1.6`，安装器会将旧版 `sidestore` 登记迁移为 `loopback` 并清理旧入口，保留运行设置，无需先卸载
+从旧版本升级时直接覆盖安装 `0.1.9`，安装器会通过专用接口、地址及路由表识别旧服务，迁移为 `loopback` 并清理旧入口，脚本、程序、配置、日志和启动钩子统一使用 `loopback`，保留启用状态及旧日志，无需先卸载
 
 当前 ASUSGO 软件中心的详情抽屉只接收论坛详情，本插件元数据尚不能填充抽屉下方的介绍区域，需软件中心增加本地详情支持，插件管理页已包含作者、功能介绍及使用方法
 
@@ -38,7 +38,7 @@ SideStore 的 VPN 自动发现和手动地址设置随版本变化，如果当�
 页面不可用时，SSH 执行：
 
 ```sh
-/koolshare/scripts/sidestore_loopback_service.sh stop
+/koolshare/scripts/loopback_service.sh stop
 ```
 
 卸载可使用软件中心，也可以执行：
@@ -54,12 +54,12 @@ SideStore 的 VPN 自动发现和手动地址设置随版本变化，如果当�
 ```text
 手机 → AX86U 主 LAN → 10.7.0.1/32 → ssloop0
                                       ↓
-                            sidestore-vpn 交换源、目标 IP
+                            loopback 交换源、目标 IP
                                       ↓
 手机 ← AX86U 主 LAN ← ssloop0 ← 10.7.0.1 发来的数据包
 ```
 
-服务采用未修改的 [xddxdd/sidestore-vpn](https://github.com/xddxdd/sidestore-vpn)，固定提交 `1cb5f5d94e6f0baf4ed432d30b926bb0c39a9904`，源码和锁文件放在 `upstream/`，许可证为 Unlicense
+服务基于 [xddxdd/sidestore-vpn](https://github.com/xddxdd/sidestore-vpn)，固定提交 `1cb5f5d94e6f0baf4ed432d30b926bb0c39a9904`，源码和锁文件放在 `upstream/`，许可证为 Unlicense，当前仅调整 Cargo 包名和默认接口名称，发布为 `loopback`，网络反射逻辑保持原样
 
 启动时会添加以下资源：
 
@@ -94,9 +94,9 @@ cd Merlin/Loopback
 python3 build.py
 ```
 
-产物为静态 AArch64 ELF，构建脚本会拒绝包含动态加载器或动态段的程序，安装包包含上游和依赖许可文件
+产物为静态 AArch64 ELF，构建脚本会拒绝包含动态加载器或动态段的程序，安装包中的程序名为 `bin/loopback`，上游、依赖及 Rust 许可文本合并在根目录的 `NOTICE` 文件中
 
-压缩包根目录与软件中心模块名均为 `loopback`
+压缩包根目录与软件中心模块名均为 `loopback`，构建时对文件名和所有文件的原始字节进行不区分大小写的旧名称检查，包含二进制、页面、脚本和 NOTICE，发现残留即停止发布
 
 `release/` 只保留最新安装包，成功构建后会删除本插件的旧版本安装包，Git 只收录源码和发布安装包，`build/`、Python 缓存、日志和临时文件不上传
 

@@ -2,8 +2,8 @@
 # shellcheck source=/dev/null
 . /koolshare/scripts/base.sh
 
-SERVICE=/koolshare/scripts/sidestore_loopback_service.sh
-LOG=/tmp/sidestore_loopback.log
+SERVICE=/koolshare/scripts/loopback_service.sh
+LOG=/tmp/loopback.log
 
 log_event() {
     printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG"

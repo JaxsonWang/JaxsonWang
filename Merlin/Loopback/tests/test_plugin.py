@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICE = ROOT / "loopback/scripts/sidestore_loopback_service.sh"
+SERVICE = ROOT / "loopback/scripts/loopback_service.sh"
 FUNCTIONS = SERVICE.read_text().split('action=${1:-status}', 1)[0]
 
 
@@ -145,8 +145,8 @@ load_lan && [ "$lan_cidr" = 192.168.50.0/24 ]
         self.run_shell('''
 readlink() {
     case "$1" in
-        -f) echo /jffs/.koolshare/bin/sidestore_loopback_bin ;;
-        /proc/4242/exe) echo /jffs/.koolshare/bin/sidestore_loopback_bin ;;
+        -f) echo /jffs/.koolshare/bin/loopback ;;
+        /proc/4242/exe) echo /jffs/.koolshare/bin/loopback ;;
         *) return 1 ;;
     esac
 }
@@ -158,7 +158,7 @@ running
         self.run_shell('''
 readlink() {
     case "$1" in
-        -f) echo /jffs/.koolshare/bin/sidestore_loopback_bin ;;
+        -f) echo /jffs/.koolshare/bin/loopback ;;
         /proc/4242/exe) echo /usr/sbin/httpd ;;
         *) return 1 ;;
     esac
@@ -177,14 +177,24 @@ class PackageTests(unittest.TestCase):
             names = package.getnames()
             self.assertTrue(all(name == module or name.startswith(module + "/") for name in names))
             self.assertFalse(any(".." in Path(name).parts for name in names))
+            self.assertFalse(any("sidestore" in name.lower() for name in names))
+            for member in package.getmembers():
+                if member.isfile():
+                    with self.subTest(resource=member.name):
+                        self.assertNotIn(b"sidestore", package.extractfile(member).read().lower())
             self.assertEqual(package.extractfile(module + "/.valid").read(), b"hnd\n")
             self.assertEqual(package.extractfile(module + "/version").read().decode().strip(), metadata["version"])
             self.assertTrue(package.getmember(module + "/install.sh").mode & 0o111)
-            self.assertTrue(package.getmember(module + "/bin/sidestore-vpn").mode & 0o111)
-            self.assertIn(module + "/licenses/dependencies.json", names)
+            self.assertTrue(package.getmember(module + "/bin/loopback").mode & 0o111)
+            self.assertNotIn(module + "/bin/sidestore-vpn", names)
+            self.assertFalse(any("licenses" in Path(name).parts for name in names))
+            notice = package.extractfile(module + "/NOTICE").read().decode()
+            self.assertIn((ROOT / "upstream/LICENSE").read_text(), notice)
+            self.assertIn("Dependency inventory", notice)
+            self.assertIn("Rust / LICENSE-MIT", notice)
             with tempfile.TemporaryDirectory() as directory:
-                binary = Path(directory) / "sidestore-vpn"
-                binary.write_bytes(package.extractfile(module + "/bin/sidestore-vpn").read())
+                binary = Path(directory) / "loopback"
+                binary.write_bytes(package.extractfile(module + "/bin/loopback").read())
                 spec = importlib.util.spec_from_file_location("build_plugin", ROOT / "build.py")
                 build = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(build)
@@ -193,7 +203,7 @@ class PackageTests(unittest.TestCase):
 
 class SoftwareCenterTests(unittest.TestCase):
     def test_status_response_round_trips_through_firmware_json_wrapper(self):
-        source = (ROOT / "loopback/scripts/sidestore_loopback_api.sh").read_text()
+        source = (ROOT / "loopback/scripts/loopback_api.sh").read_text()
         functions = source.split('case "$2" in', 1)[0].replace('. /koolshare/scripts/base.sh', '')
         messages = [
             "进程：已停止\n开机启动：0",
@@ -209,7 +219,7 @@ class SoftwareCenterTests(unittest.TestCase):
                 self.assertEqual(json.loads(wire)["result"], message)
 
     def test_service_actions_write_timestamped_results_to_shared_log(self):
-        source = (ROOT / "loopback/scripts/sidestore_loopback_api.sh").read_text()
+        source = (ROOT / "loopback/scripts/loopback_api.sh").read_text()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "service.log"
@@ -225,8 +235,8 @@ fi
             service.chmod(0o755)
             api = root / "api.sh"
             source = source.replace('. /koolshare/scripts/base.sh', '''http_response() { printf '%s' "$1"; }''')
-            source = source.replace('SERVICE=/koolshare/scripts/sidestore_loopback_service.sh', f'SERVICE="{service}"')
-            source = source.replace('LOG=/tmp/sidestore_loopback.log', f'LOG="{log}"')
+            source = source.replace('SERVICE=/koolshare/scripts/loopback_service.sh', f'SERVICE="{service}"')
+            source = source.replace('LOG=/tmp/loopback.log', f'LOG="{log}"')
             api.write_text(source)
 
             def request(action, fail=False):
@@ -243,86 +253,128 @@ fi
             self.assertEqual(request("logs"), saved.rstrip("\n"))
             self.assertEqual(log.read_text(), saved)
 
-    def test_upgrade_registers_visible_module_and_removes_legacy_entry(self):
+    def test_install_upgrade_and_uninstall_use_only_loopback_resources(self):
         metadata = json.loads((ROOT / "config.json.js").read_text())
         module = metadata["module"]
-        self.assertRegex(module, r"^[a-z][a-z0-9]*$")
+        self.assertEqual(module, "loopback")
         archive = ROOT / "release" / f'{module}-{metadata["version"]}-ax86u.tar.gz'
-        for legacy_module, enabled in (("sidestore_loopback", "0"), ("sidestore", "0"), ("sidestore", "1")):
-            with self.subTest(legacy_module=legacy_module, enabled=enabled), tempfile.TemporaryDirectory() as directory:
+        cases = (
+            ("sidestore_loopback", "sidestore_loopback", "0"),
+            ("sidestore", "sidestore_loopback", "1"),
+            ("loopback", "sidestore_loopback", "0"),
+            ("loopback", "sidestore_loopback", "1"),
+            ("loopback", "loopback", "1"),
+            (None, None, "0"),
+        )
+        for legacy_module, runtime, enabled in cases:
+            with self.subTest(legacy_module=legacy_module, runtime=runtime, enabled=enabled), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 koolshare = root / "koolshare"
-                for name in ("scripts", "webs", "res"):
+                for name in ("scripts", "webs", "res", "bin", "init.d"):
                     (koolshare / name).mkdir(parents=True, exist_ok=True)
                 (koolshare / "scripts/base.sh").touch()
-                old_service = koolshare / "scripts/sidestore_loopback_service.sh"
-                old_service.write_text(f'#!/bin/sh\necho "$1" >> "{root / "service-actions"}"\ndbus set sidestore_loopback_enable=0\n')
-                old_service.chmod(0o755)
-                legacy = [koolshare / f"webs/Module_{legacy_module}.asp", koolshare / f"res/icon-{legacy_module}.png", koolshare / f"scripts/uninstall_{legacy_module}.sh"]
-                for path in legacy:
-                    path.write_text("legacy")
+                (root / "tmp").mkdir()
+                foreign = koolshare / "scripts/other_loopback_service.sh"
+                foreign.write_text("#!/bin/sh\nTUN=other0\nPEER=10.7.0.1/32\nTABLE=10701\nexit 99\n")
+                foreign.chmod(0o755)
+                old_files = []
+                values = {"softcenter_module_merlinclash_install": "1"}
+                if runtime:
+                    old_service = koolshare / f"scripts/{runtime}_service.sh"
+                    identity = "TUN=ssloop0\nPEER=10.7.0.1/32\nTABLE=10701\n" if runtime == "sidestore_loopback" else ""
+                    cron_cleanup = "cru d SideStoreLoopback\n" if runtime == "sidestore_loopback" else ""
+                    old_service.write_text(f'#!/bin/sh\n{identity}echo "$1" >> "{root / "service-actions"}"\n{cron_cleanup}dbus set {runtime}_enable=0\n')
+                    old_service.chmod(0o755)
+                    values[f"{runtime}_enable"] = enabled
+                    values[f"softcenter_module_{legacy_module}_install"] = "1"
+                    values[f"softcenter_module_{legacy_module}_title"] = "回环助手"
+                    for name in (f"webs/Module_{legacy_module}.asp", f"res/icon-{legacy_module}.png", f"scripts/uninstall_{legacy_module}.sh"):
+                        path = koolshare / name
+                        path.write_text("legacy")
+                        if legacy_module != module:
+                            old_files.append(path)
+                    if runtime == "sidestore_loopback":
+                        old_files.append(old_service)
+                        for name in ("bin/sidestore_loopback_bin", "scripts/sidestore_loopback_api.sh", "scripts/sidestore_loopback_boot.sh", "scripts/sidestore_loopback_shutdown.sh"):
+                            path = koolshare / name
+                            path.write_text("legacy")
+                            old_files.append(path)
+                        for event in "SVNT":
+                            path = koolshare / f"init.d/{event}99sidestore_loopback.sh"
+                            path.symlink_to(old_service)
+                            old_files.append(path)
+                        (root / "tmp/sidestore_loopback").mkdir()
+                        for name in ("pid", "lan_if", "lan_cidr", "in_pref", "out_pref"):
+                            (root / "tmp/sidestore_loopback" / name).write_text("legacy")
+                        (root / "tmp/sidestore_loopback.log").write_text("旧版启动日志\n")
                 proxy = koolshare / "webs/Module_merlinclash.asp"
                 proxy.write_text("existing proxy")
                 state_path = root / "state.json"
-                state_path.write_text(json.dumps({"dbus": {
-                    "sidestore_loopback_enable": enabled,
-                    f"softcenter_module_{legacy_module}_install": "1",
-                    f"softcenter_module_{legacy_module}_title": "回环助手",
-                    "softcenter_module_merlinclash_install": "1",
-                }}))
+                state_path.write_text(json.dumps({"dbus": values}))
                 with tarfile.open(archive) as package:
                     package.extractall(root / "package", filter="data")
                 payload = root / "package" / module
-                # 新服务替身只记录启动调用，实际安装器负责保存和恢复开关
-                (payload / "scripts/sidestore_loopback_service.sh").write_text(f'#!/bin/sh\necho "$1" >> "{root / "service-actions"}"\n')
+                # 只替换网络服务，安装器、登记和迁移清理均执行归档内的实际脚本
+                (payload / "scripts/loopback_service.sh").write_text(f'#!/bin/sh\necho "$1" >> "{root / "service-actions"}"\n')
                 tools = root / "commands"
                 tools.mkdir()
-                dbus = tools / "dbus"
-                dbus.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{ROOT / "tests/router_commands.py"}" dbus "$@"\n')
+                (tools / "dbus").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{ROOT / "tests/router_commands.py"}" dbus "$@"\n')
                 (tools / "nvram").write_text('#!/bin/sh\necho RT-AX86U\n')
                 (tools / "uname").write_text('#!/bin/sh\necho aarch64\n')
+                (tools / "cru").write_text(f'#!/bin/sh\necho "$*" >> "{root / "cron-actions"}"\n')
                 for executable in tools.iterdir():
                     executable.chmod(0o755)
-                # 在临时文件树里运行实际安装脚本，所有路由器绝对路径均映射到沙箱
-                installer = payload / "install.sh"
-                source = installer.read_text().replace("/koolshare", str(koolshare))
-                lines = source.splitlines()
-                lines[2] = f'PATH="{tools}:/usr/bin:/bin:/usr/sbin:/sbin"'
-                installer.write_text("\n".join(lines) + "\n")
-                subprocess.run(["sh", str(installer)], env=dict(os.environ, SIM_STATE=str(state_path)), text=True, capture_output=True, check=True)
+
+                def run_router_script(script):
+                    source = script.read_text().replace("/koolshare", str(koolshare))
+                    source = source.replace("/tmp/", str(root / "tmp") + "/")
+                    lines = source.splitlines()
+                    lines[2] = f'PATH="{tools}:/usr/bin:/bin:/usr/sbin:/sbin"'
+                    script.write_text("\n".join(lines) + "\n")
+                    subprocess.run(["sh", str(script)], env=dict(os.environ, SIM_STATE=str(state_path)), text=True, capture_output=True, check=True)
+
+                run_router_script(payload / "install.sh")
                 values = json.loads(state_path.read_text())["dbus"]
-                # 重现已安装列表的真实消费者：第三个下划线字段为模块名
                 modules = {}
                 for key, value in values.items():
                     parts = key.split("_")
                     if len(parts) > 3 and parts[:2] == ["softcenter", "module"]:
                         modules.setdefault(parts[2], {})["_".join(parts[3:])] = value
+                self.assertEqual(set(modules), {module, "merlinclash"})
                 self.assertEqual(modules[module]["install"], "1")
-                for field in ("title", "description", "author", "tags"):
+                for field in ("title", "description", "author", "tags", "version"):
                     self.assertEqual(modules[module][field], metadata[field])
-                self.assertEqual(modules[module]["version"], metadata["version"])
-                self.assertTrue((koolshare / f"webs/Module_{module}.asp").is_file())
-                self.assertTrue((koolshare / f"res/icon-{module}.png").is_file())
-                self.assertTrue((koolshare / f"scripts/uninstall_{module}.sh").is_file())
-                self.assertFalse(any(path.exists() for path in legacy))
-                self.assertFalse(any(key.startswith("softcenter_module_sidestore_") for key in values))
-                self.assertEqual(values["sidestore_loopback_enable"], enabled)
-                self.assertEqual((root / "service-actions").read_text().splitlines(), ["stop", "start"] if enabled == "1" else ["stop"])
-                self.assertEqual(values["softcenter_module_merlinclash_install"], "1")
-                self.assertEqual(proxy.read_text(), "existing proxy")
-                uninstaller = koolshare / f"scripts/uninstall_{module}.sh"
-                source = uninstaller.read_text().replace("/koolshare", str(koolshare)).replace("/tmp/sidestore_loopback", str(root / "runtime"))
-                lines = source.splitlines()
-                lines[2] = f'PATH="{tools}:/usr/bin:/bin:/usr/sbin:/sbin"'
-                uninstaller.write_text("\n".join(lines) + "\n")
-                subprocess.run(["sh", str(uninstaller)], env=dict(os.environ, SIM_STATE=str(state_path)), text=True, capture_output=True, check=True)
+                self.assertEqual(values["loopback_enable"], enabled)
+                self.assertFalse(any(key.startswith(("softcenter_module_sidestore_", "sidestore_loopback_")) for key in values))
+                self.assertFalse(any(path.exists() or path.is_symlink() for path in old_files))
+                self.assertFalse(any("sidestore" in str(path.relative_to(koolshare)).lower() for path in koolshare.rglob("*")))
+                self.assertTrue((koolshare / "bin/loopback").is_file())
+                self.assertTrue((koolshare / "webs/Module_loopback.asp").is_file())
+                self.assertTrue((koolshare / "res/icon-loopback.png").is_file())
+                cron_actions = root / "cron-actions"
+                self.assertEqual(cron_actions.read_text().splitlines() if cron_actions.exists() else [], ["d SideStoreLoopback"] if runtime == "sidestore_loopback" else [])
+                self.assertTrue(foreign.exists())
+                if runtime == "sidestore_loopback":
+                    self.assertEqual((root / "tmp/loopback.log").read_text(), "旧版启动日志\n")
+                    self.assertFalse((root / "tmp/sidestore_loopback.log").exists())
+                    self.assertFalse((root / "tmp/sidestore_loopback").exists())
+                for event in "SVNT":
+                    hook = koolshare / f"init.d/{event}99loopback.sh"
+                    self.assertTrue(hook.is_symlink())
+                    self.assertTrue(hook.resolve().is_file())
+                expected = (["stop"] if runtime else []) + (["start"] if enabled == "1" else [])
+                actions = root / "service-actions"
+                self.assertEqual(actions.read_text().splitlines() if actions.exists() else [], expected)
+                run_router_script(koolshare / "scripts/uninstall_loopback.sh")
                 values = json.loads(state_path.read_text())["dbus"]
-                self.assertFalse(any(key.startswith((f"softcenter_module_{module}_", "sidestore_loopback_")) for key in values))
-                self.assertFalse((koolshare / f"webs/Module_{module}.asp").exists())
-                self.assertFalse((koolshare / f"res/icon-{module}.png").exists())
-                self.assertFalse(uninstaller.exists())
-                self.assertEqual(values["softcenter_module_merlinclash_install"], "1")
+                self.assertEqual(values, {"softcenter_module_merlinclash_install": "1"})
+                self.assertFalse((koolshare / "bin/loopback").exists())
+                self.assertFalse((koolshare / "webs/Module_loopback.asp").exists())
+                self.assertFalse((koolshare / "res/icon-loopback.png").exists())
+                self.assertFalse((koolshare / "scripts/uninstall_loopback.sh").exists())
+                self.assertFalse(any((koolshare / "init.d").iterdir()))
                 self.assertEqual(proxy.read_text(), "existing proxy")
+                self.assertTrue(foreign.exists())
 
 
 if __name__ == "__main__":

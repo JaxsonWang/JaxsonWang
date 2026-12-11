@@ -4,16 +4,16 @@ PATH=/koolshare/bin:/koolshare/scripts:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
 
-BINARY=/koolshare/bin/sidestore_loopback_bin
-STATE=/tmp/sidestore_loopback
-LOCK=/tmp/sidestore_loopback.lock
+BINARY=/koolshare/bin/loopback
+STATE=/tmp/loopback
+LOCK=/tmp/loopback.lock
 TUN=ssloop0
 PEER=10.7.0.1/32
 TABLE=10701
 
 fail() {
     echo "$*" >&2
-    dbus set "sidestore_loopback_error=$*"
+    dbus set "loopback_error=$*"
     return 1
 }
 
@@ -203,7 +203,7 @@ start_runtime() {
                 fail "无法恢复回环路由或防火墙规则"
                 return 1
             fi
-            dbus remove sidestore_loopback_error || :
+            dbus remove loopback_error || :
             return 0
         fi
         stop_runtime || return 1
@@ -229,7 +229,7 @@ start_runtime() {
     echo "$lan_if" > "$STATE/lan_if"
     echo "$lan_cidr" > "$STATE/lan_cidr"
     allocate_preferences || { stop_runtime; return 1; }
-    "$BINARY" --tun-name "$TUN" >> /tmp/sidestore_loopback.log 2>&1 &
+    "$BINARY" --tun-name "$TUN" >> /tmp/loopback.log 2>&1 &
     child_pid=$!
     echo "$child_pid" > "$STATE/pid"
     tries=0
@@ -249,7 +249,7 @@ start_runtime() {
         stop_runtime
         return 1
     fi
-    dbus remove sidestore_loopback_error || :
+    dbus remove loopback_error || :
 }
 
 status() {
@@ -267,8 +267,8 @@ status() {
     else
         echo "进程：已停止"
     fi
-    echo "开机启动：$(dbus get sidestore_loopback_enable)"
-    error=$(dbus get sidestore_loopback_error)
+    echo "开机启动：$(dbus get loopback_enable)"
+    error=$(dbus get loopback_error)
     [ -z "$error" ] || echo "最近错误：$error"
     return 0
 }
@@ -284,29 +284,29 @@ case "$action" in
     start|restart)
         if [ "$action" = restart ]; then stop_runtime || exit 1; fi
         if start_runtime; then
-            if ! cru a SideStoreLoopback '* * * * * /koolshare/scripts/sidestore_loopback_service.sh reconcile >>/tmp/sidestore_loopback.log 2>&1'; then
+            if ! cru a Loopback '* * * * * /koolshare/scripts/loopback_service.sh reconcile >>/tmp/loopback.log 2>&1'; then
                 fail "无法注册回环恢复任务"
                 stop_runtime
                 exit 1
             fi
-            dbus set sidestore_loopback_enable=1
+            dbus set loopback_enable=1
         else
             exit 1
         fi
         ;;
     stop)
-        dbus set sidestore_loopback_enable=0
-        cru d SideStoreLoopback
+        dbus set loopback_enable=0
+        cru d Loopback
         stop_runtime || exit 1
-        dbus remove sidestore_loopback_error || :
+        dbus remove loopback_error || :
         ;;
     shutdown)
-        cru d SideStoreLoopback
+        cru d Loopback
         stop_runtime
         ;;
     boot|reconcile)
-        [ "$(dbus get sidestore_loopback_enable)" = 1 ] || exit 0
-        cru a SideStoreLoopback '* * * * * /koolshare/scripts/sidestore_loopback_service.sh reconcile >>/tmp/sidestore_loopback.log 2>&1' || exit 1
+        [ "$(dbus get loopback_enable)" = 1 ] || exit 0
+        cru a Loopback '* * * * * /koolshare/scripts/loopback_service.sh reconcile >>/tmp/loopback.log 2>&1' || exit 1
         start_runtime || exit 1
         ;;
 esac

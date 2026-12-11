@@ -579,7 +579,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "sidestore-vpn"
+name = "loopback"
 version = "0.1.0"
 dependencies = [
  "clap",

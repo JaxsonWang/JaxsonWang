@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -38,9 +39,13 @@ def main():
     version_info = subprocess.check_output(["rustc", "-vV"], cwd=ROOT, text=True)
     host = next(line.split(": ", 1)[1] for line in version_info.splitlines() if line.startswith("host: "))
     env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER"] = str(sysroot / "lib/rustlib" / host / "bin/rust-lld")
+    cargo_home = Path(env.get("CARGO_HOME", Path.home() / ".cargo")).absolute()
+    flags = env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f") if "CARGO_ENCODED_RUSTFLAGS" in env else shlex.split(env.get("RUSTFLAGS", ""))
+    flags.extend((f"--remap-path-prefix={ROOT}=/src/loopback", f"--remap-path-prefix={cargo_home}=/src/dependencies", f"--remap-path-prefix={sysroot}=/rust-toolchain"))
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
     manifest = ROOT / "upstream/Cargo.toml"
     subprocess.run(["cargo", "build", "--manifest-path", str(manifest), "--locked", "--release", "--target", TARGET], cwd=ROOT, env=env, check=True)
-    binary = ROOT / "build/cargo" / TARGET / "release/sidestore-vpn"
+    binary = ROOT / "build/cargo" / TARGET / "release/loopback"
     check_elf(binary)
 
     stage = ROOT / "build/package" / module
@@ -49,15 +54,16 @@ def main():
     shutil.copytree(ROOT / module, stage)
     (stage / "version").write_text(version + "\n")
     (stage / "bin").mkdir()
-    shutil.copyfile(binary, stage / "bin/sidestore-vpn")
-    (stage / "bin/sidestore-vpn").chmod(0o755)
+    shutil.copyfile(binary, stage / "bin/loopback")
+    (stage / "bin/loopback").chmod(0o755)
     for script in stage.rglob("*.sh"):
         script.chmod(0o755)
 
-    licenses = stage / "licenses"
-    licenses.mkdir()
-    shutil.copyfile(ROOT / "upstream/LICENSE", licenses / "sidestore-vpn-UNLICENSE")
-    shutil.copyfile(ROOT / "upstream/COMMIT", licenses / "upstream-commit.txt")
+    notices = [
+        "Third-party notices for loopback\n",
+        "loopback / Unlicense\n" + (ROOT / "upstream/LICENSE").read_text(),
+        "Upstream commit\n" + (ROOT / "upstream/COMMIT").read_text(),
+    ]
     packages = json.loads(subprocess.check_output(["cargo", "metadata", "--manifest-path", str(manifest), "--locked", "--format-version", "1"], cwd=ROOT, env=env, text=True))["packages"]
     inventory = []
     for package in packages:
@@ -65,16 +71,20 @@ def main():
         if package["source"] is None:
             continue
         package_dir = Path(package["manifest_path"]).parent
-        destination = licenses / (package["name"] + "-" + package["version"])
-        for path in package_dir.iterdir():
+        for path in sorted(package_dir.iterdir()):
             if path.is_file() and path.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE")):
-                destination.mkdir(exist_ok=True)
-                shutil.copyfile(path, destination / path.name)
-    (licenses / "dependencies.json").write_text(json.dumps(inventory, indent=2) + "\n")
+                notices.append(f"{package['name']} {package['version']} / {path.name}\n" + path.read_text())
+    notices.append("Dependency inventory\n" + json.dumps(inventory, indent=2))
     for name in ("LICENSE-APACHE", "LICENSE-MIT", "COPYRIGHT"):
         path = sysroot / "share/doc/rust" / name
         if path.exists():
-            shutil.copyfile(path, licenses / ("rust-" + name))
+            notices.append(f"Rust / {name}\n" + path.read_text())
+    (stage / "NOTICE").write_text("\n\n".join(notices) + "\n")
+
+    for path in stage.rglob("*"):
+        relative = path.relative_to(stage)
+        if "sidestore" in str(relative).lower() or (path.is_file() and b"sidestore" in path.read_bytes().lower()):
+            raise RuntimeError(f"发布资源包含旧名称：{relative}")
 
     release = ROOT / "release"
     release.mkdir(exist_ok=True)

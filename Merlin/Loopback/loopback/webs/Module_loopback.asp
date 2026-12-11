@@ -92,7 +92,7 @@
       var refreshAfterFailure = false;
       $.ajax({
         url: '/_api/', type: 'POST', dataType: 'json', timeout: 20000,
-        data: JSON.stringify({id: Math.floor(Math.random() * 90000000) + 10000000, method: 'sidestore_loopback_api.sh', params: [action], fields: {}}),
+        data: JSON.stringify({id: Math.floor(Math.random() * 90000000) + 10000000, method: 'loopback_api.sh', params: [action], fields: {}}),
         success: function (response) {
           if (typeof response.result !== 'string') {
             feedback('状态响应格式不正确，请刷新页面');
@@ -127,12 +127,12 @@
     <td valign="top"><div id="tabMenu" class="submenuBlock"></div>
       <table id="FormTitle" width="760" border="0" cellpadding="5" cellspacing="0" class="FormTitle"><tr><td bgcolor="#4D595D" valign="top">
         <div class="heading">
-          <div class="formfonttitle">回环助手 - 0.1.6</div>
+          <div class="formfonttitle">回环助手 - 0.1.9</div>
           <a href="/Module_Softcenter.asp" title="返回软件中心"><img src="/images/backprev.png" alt="返回软件中心"></a>
         </div>
         <div class="splitLine"></div>
         <div class="plugin-author">作者：淮城一只猫</div>
-        <div class="SimpleNote">为 SideStore、LiveContainer 提供局域网回环，手机无需另开回环 VPN<br>手机连接主 LAN 的 Wi-Fi，在应用支持的连接设置中使用设备地址 <b>10.7.0.1</b><br>若提供「Use Local VPN」，关闭该选项后手动刷新应用，确认有效期延长</div>
+        <div class="SimpleNote">为局域网内的侧载应用提供本机回环，手机无需另开回环 VPN<br>手机连接主 LAN 的 Wi-Fi，在应用支持的连接设置中使用设备地址 <b>10.7.0.1</b><br>若提供「Use Local VPN」，关闭该选项后手动刷新应用，确认有效期延长</div>
         <table width="100%" border="0" cellpadding="4" cellspacing="0" class="FormTable">
           <tr><th>插件开关</th><td><label><input id="service-enable" type="checkbox">启用回环，随路由器自动启动</label></td></tr>
           <tr><th>运行状态</th><td id="run-status" role="status" aria-live="polite">正在读取…</td></tr>
