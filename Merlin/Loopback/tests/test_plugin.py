@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICE = ROOT / "sidestore/scripts/sidestore_loopback_service.sh"
+SERVICE = ROOT / "loopback/scripts/sidestore_loopback_service.sh"
 FUNCTIONS = SERVICE.read_text().split('action=${1:-status}', 1)[0]
 
 
@@ -193,7 +193,7 @@ class PackageTests(unittest.TestCase):
 
 class SoftwareCenterTests(unittest.TestCase):
     def test_status_response_round_trips_through_firmware_json_wrapper(self):
-        source = (ROOT / "sidestore/scripts/sidestore_loopback_api.sh").read_text()
+        source = (ROOT / "loopback/scripts/sidestore_loopback_api.sh").read_text()
         functions = source.split('case "$2" in', 1)[0].replace('. /koolshare/scripts/base.sh', '')
         messages = [
             "进程：已停止\n开机启动：0",
@@ -209,7 +209,7 @@ class SoftwareCenterTests(unittest.TestCase):
                 self.assertEqual(json.loads(wire)["result"], message)
 
     def test_service_actions_write_timestamped_results_to_shared_log(self):
-        source = (ROOT / "sidestore/scripts/sidestore_loopback_api.sh").read_text()
+        source = (ROOT / "loopback/scripts/sidestore_loopback_api.sh").read_text()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "service.log"
@@ -248,64 +248,81 @@ fi
         module = metadata["module"]
         self.assertRegex(module, r"^[a-z][a-z0-9]*$")
         archive = ROOT / "release" / f'{module}-{metadata["version"]}-ax86u.tar.gz'
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            koolshare = root / "koolshare"
-            for name in ("scripts", "webs", "res"):
-                (koolshare / name).mkdir(parents=True, exist_ok=True)
-            (koolshare / "scripts/base.sh").touch()
-            old_service = koolshare / "scripts/sidestore_loopback_service.sh"
-            old_service.write_text('#!/bin/sh\nexit 0\n')
-            old_service.chmod(0o755)
-            legacy = [koolshare / "webs/Module_sidestore_loopback.asp", koolshare / "res/icon-sidestore_loopback.png", koolshare / "scripts/uninstall_sidestore_loopback.sh"]
-            for path in legacy:
-                path.write_text("legacy")
-            proxy = koolshare / "webs/Module_merlinclash.asp"
-            proxy.write_text("existing proxy")
-            state_path = root / "state.json"
-            state_path.write_text(json.dumps({"dbus": {
-                "sidestore_loopback_enable": "0",
-                "softcenter_module_sidestore_loopback_install": "1",
-                "softcenter_module_sidestore_loopback_title": "SideStore 回环",
-                "softcenter_module_merlinclash_install": "1",
-            }}))
-            with tarfile.open(archive) as package:
-                package.extractall(root / "package", filter="data")
-            payload = root / "package" / module
-            tools = root / "commands"
-            tools.mkdir()
-            dbus = tools / "dbus"
-            dbus.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{ROOT / "tests/router_commands.py"}" dbus "$@"\n')
-            (tools / "nvram").write_text('#!/bin/sh\necho RT-AX86U\n')
-            (tools / "uname").write_text('#!/bin/sh\necho aarch64\n')
-            for executable in tools.iterdir():
-                executable.chmod(0o755)
-            # 在临时文件树里运行实际安装脚本，所有路由器绝对路径均映射到沙箱
-            installer = payload / "install.sh"
-            source = installer.read_text().replace("/koolshare", str(koolshare))
-            lines = source.splitlines()
-            lines[2] = f'PATH="{tools}:/usr/bin:/bin:/usr/sbin:/sbin"'
-            installer.write_text("\n".join(lines) + "\n")
-            subprocess.run(["sh", str(installer)], env=dict(os.environ, SIM_STATE=str(state_path)), text=True, capture_output=True, check=True)
-            values = json.loads(state_path.read_text())["dbus"]
-            # 重现已安装列表的真实消费者：第三个下划线字段为模块名
-            modules = {}
-            for key, value in values.items():
-                parts = key.split("_")
-                if len(parts) > 3 and parts[:2] == ["softcenter", "module"]:
-                    modules.setdefault(parts[2], {})["_".join(parts[3:])] = value
-            self.assertEqual(modules[module]["install"], "1")
-            for field in ("title", "description", "author", "tags"):
-                self.assertEqual(modules[module][field], metadata[field])
-            self.assertEqual(modules[module]["version"], metadata["version"])
-            self.assertTrue((koolshare / f"webs/Module_{module}.asp").is_file())
-            self.assertTrue((koolshare / f"res/icon-{module}.png").is_file())
-            self.assertTrue((koolshare / f"scripts/uninstall_{module}.sh").is_file())
-            self.assertFalse(any(path.exists() for path in legacy))
-            self.assertFalse(any(key.startswith("softcenter_module_sidestore_loopback_") for key in values))
-            self.assertEqual(values["sidestore_loopback_enable"], "0")
-            self.assertEqual(values["softcenter_module_merlinclash_install"], "1")
-            self.assertEqual(proxy.read_text(), "existing proxy")
+        for legacy_module, enabled in (("sidestore_loopback", "0"), ("sidestore", "0"), ("sidestore", "1")):
+            with self.subTest(legacy_module=legacy_module, enabled=enabled), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                koolshare = root / "koolshare"
+                for name in ("scripts", "webs", "res"):
+                    (koolshare / name).mkdir(parents=True, exist_ok=True)
+                (koolshare / "scripts/base.sh").touch()
+                old_service = koolshare / "scripts/sidestore_loopback_service.sh"
+                old_service.write_text(f'#!/bin/sh\necho "$1" >> "{root / "service-actions"}"\ndbus set sidestore_loopback_enable=0\n')
+                old_service.chmod(0o755)
+                legacy = [koolshare / f"webs/Module_{legacy_module}.asp", koolshare / f"res/icon-{legacy_module}.png", koolshare / f"scripts/uninstall_{legacy_module}.sh"]
+                for path in legacy:
+                    path.write_text("legacy")
+                proxy = koolshare / "webs/Module_merlinclash.asp"
+                proxy.write_text("existing proxy")
+                state_path = root / "state.json"
+                state_path.write_text(json.dumps({"dbus": {
+                    "sidestore_loopback_enable": enabled,
+                    f"softcenter_module_{legacy_module}_install": "1",
+                    f"softcenter_module_{legacy_module}_title": "回环助手",
+                    "softcenter_module_merlinclash_install": "1",
+                }}))
+                with tarfile.open(archive) as package:
+                    package.extractall(root / "package", filter="data")
+                payload = root / "package" / module
+                # 新服务替身只记录启动调用，实际安装器负责保存和恢复开关
+                (payload / "scripts/sidestore_loopback_service.sh").write_text(f'#!/bin/sh\necho "$1" >> "{root / "service-actions"}"\n')
+                tools = root / "commands"
+                tools.mkdir()
+                dbus = tools / "dbus"
+                dbus.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{ROOT / "tests/router_commands.py"}" dbus "$@"\n')
+                (tools / "nvram").write_text('#!/bin/sh\necho RT-AX86U\n')
+                (tools / "uname").write_text('#!/bin/sh\necho aarch64\n')
+                for executable in tools.iterdir():
+                    executable.chmod(0o755)
+                # 在临时文件树里运行实际安装脚本，所有路由器绝对路径均映射到沙箱
+                installer = payload / "install.sh"
+                source = installer.read_text().replace("/koolshare", str(koolshare))
+                lines = source.splitlines()
+                lines[2] = f'PATH="{tools}:/usr/bin:/bin:/usr/sbin:/sbin"'
+                installer.write_text("\n".join(lines) + "\n")
+                subprocess.run(["sh", str(installer)], env=dict(os.environ, SIM_STATE=str(state_path)), text=True, capture_output=True, check=True)
+                values = json.loads(state_path.read_text())["dbus"]
+                # 重现已安装列表的真实消费者：第三个下划线字段为模块名
+                modules = {}
+                for key, value in values.items():
+                    parts = key.split("_")
+                    if len(parts) > 3 and parts[:2] == ["softcenter", "module"]:
+                        modules.setdefault(parts[2], {})["_".join(parts[3:])] = value
+                self.assertEqual(modules[module]["install"], "1")
+                for field in ("title", "description", "author", "tags"):
+                    self.assertEqual(modules[module][field], metadata[field])
+                self.assertEqual(modules[module]["version"], metadata["version"])
+                self.assertTrue((koolshare / f"webs/Module_{module}.asp").is_file())
+                self.assertTrue((koolshare / f"res/icon-{module}.png").is_file())
+                self.assertTrue((koolshare / f"scripts/uninstall_{module}.sh").is_file())
+                self.assertFalse(any(path.exists() for path in legacy))
+                self.assertFalse(any(key.startswith("softcenter_module_sidestore_") for key in values))
+                self.assertEqual(values["sidestore_loopback_enable"], enabled)
+                self.assertEqual((root / "service-actions").read_text().splitlines(), ["stop", "start"] if enabled == "1" else ["stop"])
+                self.assertEqual(values["softcenter_module_merlinclash_install"], "1")
+                self.assertEqual(proxy.read_text(), "existing proxy")
+                uninstaller = koolshare / f"scripts/uninstall_{module}.sh"
+                source = uninstaller.read_text().replace("/koolshare", str(koolshare)).replace("/tmp/sidestore_loopback", str(root / "runtime"))
+                lines = source.splitlines()
+                lines[2] = f'PATH="{tools}:/usr/bin:/bin:/usr/sbin:/sbin"'
+                uninstaller.write_text("\n".join(lines) + "\n")
+                subprocess.run(["sh", str(uninstaller)], env=dict(os.environ, SIM_STATE=str(state_path)), text=True, capture_output=True, check=True)
+                values = json.loads(state_path.read_text())["dbus"]
+                self.assertFalse(any(key.startswith((f"softcenter_module_{module}_", "sidestore_loopback_")) for key in values))
+                self.assertFalse((koolshare / f"webs/Module_{module}.asp").exists())
+                self.assertFalse((koolshare / f"res/icon-{module}.png").exists())
+                self.assertFalse(uninstaller.exists())
+                self.assertEqual(values["softcenter_module_merlinclash_install"], "1")
+                self.assertEqual(proxy.read_text(), "existing proxy")
 
 
 if __name__ == "__main__":

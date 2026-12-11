@@ -17,30 +17,31 @@ fi
 mkdir -p /koolshare/bin /koolshare/scripts /koolshare/webs /koolshare/res /koolshare/init.d
 cp "$DIR/bin/sidestore-vpn" /koolshare/bin/sidestore_loopback_bin
 cp "$DIR/scripts/"*.sh /koolshare/scripts/
-cp "$DIR/webs/Module_sidestore.asp" /koolshare/webs/
-cp "$DIR/res/icon-sidestore.png" /koolshare/res/
-cp "$DIR/uninstall.sh" /koolshare/scripts/uninstall_sidestore.sh
-chmod 755 /koolshare/bin/sidestore_loopback_bin /koolshare/scripts/sidestore_loopback_*.sh /koolshare/scripts/uninstall_sidestore.sh
+cp "$DIR/webs/Module_loopback.asp" /koolshare/webs/
+cp "$DIR/res/icon-loopback.png" /koolshare/res/
+cp "$DIR/uninstall.sh" /koolshare/scripts/uninstall_loopback.sh
+chmod 755 /koolshare/bin/sidestore_loopback_bin /koolshare/scripts/sidestore_loopback_*.sh /koolshare/scripts/uninstall_loopback.sh
 ln -sf /koolshare/scripts/sidestore_loopback_boot.sh /koolshare/init.d/S99sidestore_loopback.sh
 ln -sf /koolshare/scripts/sidestore_loopback_boot.sh /koolshare/init.d/V99sidestore_loopback.sh
 ln -sf /koolshare/scripts/sidestore_loopback_boot.sh /koolshare/init.d/N99sidestore_loopback.sh
 ln -sf /koolshare/scripts/sidestore_loopback_shutdown.sh /koolshare/init.d/T99sidestore_loopback.sh
 
 version=$(cat "$DIR/version")
-dbus set softcenter_module_sidestore_name=sidestore
-dbus set 'softcenter_module_sidestore_title=回环助手'
-dbus set 'softcenter_module_sidestore_description=为 SideStore、LiveContainer 提供局域网回环，手机无需另开回环 VPN'
-dbus set 'softcenter_module_sidestore_author=淮城一只猫'
-dbus set 'softcenter_module_sidestore_tags=工具 网络'
-dbus set "softcenter_module_sidestore_version=$version"
-dbus set softcenter_module_sidestore_install=1
+dbus set softcenter_module_loopback_name=loopback
+dbus set 'softcenter_module_loopback_title=回环助手'
+dbus set 'softcenter_module_loopback_description=为 SideStore、LiveContainer 提供局域网回环，手机无需另开回环 VPN'
+dbus set 'softcenter_module_loopback_author=淮城一只猫'
+dbus set 'softcenter_module_loopback_tags=工具 网络'
+dbus set "softcenter_module_loopback_version=$version"
+dbus set softcenter_module_loopback_install=1
 dbus set "sidestore_loopback_version=$version"
-# 0.1.0 的软件中心标识带下划线，旧版界面会将其拆成错误的字段
-# 迁移展示标识，保留已有运行配置键和服务入口
-for key in $(dbus list softcenter_module_sidestore_loopback_ | cut -d = -f 1); do
+# 迁移旧版软件中心登记和入口，沿用已有运行配置及服务入口
+for key in $(dbus list softcenter_module_sidestore_ | cut -d = -f 1); do
     dbus remove "$key"
 done
-rm -f /koolshare/webs/Module_sidestore_loopback.asp /koolshare/res/icon-sidestore_loopback.png \
+rm -f /koolshare/webs/Module_sidestore.asp /koolshare/res/icon-sidestore.png \
+    /koolshare/scripts/uninstall_sidestore.sh \
+    /koolshare/webs/Module_sidestore_loopback.asp /koolshare/res/icon-sidestore_loopback.png \
     /koolshare/scripts/uninstall_sidestore_loopback.sh
 if [ "$enabled" = 1 ]; then
     dbus set sidestore_loopback_enable=1

@@ -43,7 +43,7 @@
     var busy = false;
     function menu_hook() {
       tabtitle[tabtitle.length - 1] = ['', '回环助手'];
-      tablink[tablink.length - 1] = ['', 'Module_sidestore.asp'];
+      tablink[tablink.length - 1] = ['', 'Module_loopback.asp'];
     }
     function init() {
       var skin = '<% nvram_get("sc_skin"); %>'.toUpperCase();
@@ -127,7 +127,7 @@
     <td valign="top"><div id="tabMenu" class="submenuBlock"></div>
       <table id="FormTitle" width="760" border="0" cellpadding="5" cellspacing="0" class="FormTitle"><tr><td bgcolor="#4D595D" valign="top">
         <div class="heading">
-          <div class="formfonttitle">回环助手 - 0.1.5</div>
+          <div class="formfonttitle">回环助手 - 0.1.6</div>
           <a href="/Module_Softcenter.asp" title="返回软件中心"><img src="/images/backprev.png" alt="返回软件中心"></a>
         </div>
         <div class="splitLine"></div>

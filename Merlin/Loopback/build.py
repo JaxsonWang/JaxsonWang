@@ -81,9 +81,10 @@ def main():
     archive = release / f"{module}-{version}-ax86u.tar.gz"
     with tarfile.open(archive, "w:gz", format=tarfile.PAX_FORMAT) as output:
         output.add(stage, arcname=module, filter=tar_metadata)
-    for previous in release.glob(f"{module}-*-ax86u.tar.gz"):
-        if previous != archive:
-            previous.unlink()
+    for prefix in (module, "sidestore"):
+        for previous in release.glob(f"{prefix}-*-ax86u.tar.gz"):
+            if previous != archive:
+                previous.unlink()
     print(archive)
     print(f"{archive.stat().st_size:,} bytes; static AArch64; upstream {(ROOT / 'upstream/COMMIT').read_text().strip()}")
 

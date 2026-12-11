@@ -6,22 +6,22 @@
 
 软件中心简介为「为 SideStore、LiveContainer 提供局域网回环，手机无需另开回环 VPN」
 
-当前版本为 `0.1.5`，目标环境是 RT-AX86U、Merlin 388.11、Linux 4.1.52、带 Koolshare 软件中心，`0.1.3` 已确认进程运行、接口启动和多行日志显示，手机刷新结果尚未确认
+当前版本为 `0.1.6`，目标环境是 RT-AX86U、Merlin 388.11、Linux 4.1.52、带 Koolshare 软件中心，`0.1.3` 已确认进程运行、接口启动和多行日志显示，手机刷新结果尚未确认
 
 操作成功信息写入带时间的日志，操作期间按钮显示进度，失败时仍在页面提示，日志已展开时会在操作后更新，收起时不会自动展开
 
 ## 安装和使用
 
-1. 下载 [最新离线安装包](release/sidestore-0.1.5-ax86u.tar.gz)，在软件中心的「离线安装」上传
+1. 下载 [最新离线安装包](release/loopback-0.1.6-ax86u.tar.gz)，在软件中心的「离线安装」上传
 2. 从软件中心打开「回环助手」，勾选「启用回环」，点击「应用设置」
 3. 手机连接主 LAN Wi-Fi，在 SideStore 的连接设置中使用设备地址 `10.7.0.1`，若版本提供「Use Local VPN」，关闭该选项
 4. 手动刷新一个应用，确认成功且有效期延长
 
-从旧版本升级时直接覆盖安装 `0.1.5`，安装器会修正软件中心入口登记并清理旧页面，保留运行设置，无需先卸载
+从旧版本升级时直接覆盖安装 `0.1.6`，安装器会将旧版 `sidestore` 登记迁移为 `loopback` 并清理旧入口，保留运行设置，无需先卸载
 
 当前 ASUSGO 软件中心的详情抽屉只接收论坛详情，本插件元数据尚不能填充抽屉下方的介绍区域，需软件中心增加本地详情支持，插件管理页已包含作者、功能介绍及使用方法
 
-管理页地址是 `http://路由器地址/Module_sidestore.asp`，正常情况下软件中心的「已安装」列表会显示「回环助手」
+管理页地址是 `http://路由器地址/Module_loopback.asp`，正常情况下软件中心的「已安装」列表会显示「回环助手」
 
 插件状态会显示进程、接口和收发包计数，计数增加只证明有数据包经过，不能代替实际刷新验证
 
@@ -44,7 +44,7 @@ SideStore 的 VPN 自动发现和手动地址设置随版本变化，如果当�
 卸载可使用软件中心，也可以执行：
 
 ```sh
-/koolshare/scripts/uninstall_sidestore.sh
+/koolshare/scripts/uninstall_loopback.sh
 ```
 
 驱动加载使用固件自带的 `tun.ko`，停用时保留共享驱动和 `/dev/net/tun`，避免影响其他 VPN 服务
@@ -96,13 +96,15 @@ python3 build.py
 
 产物为静态 AArch64 ELF，构建脚本会拒绝包含动态加载器或动态段的程序，安装包包含上游和依赖许可文件
 
+压缩包根目录与软件中心模块名均为 `loopback`
+
 `release/` 只保留最新安装包，成功构建后会删除本插件的旧版本安装包，Git 只收录源码和发布安装包，`build/`、Python 缓存、日志和临时文件不上传
 
 本地检查：
 
 ```sh
 python3 -m unittest discover -s tests -p 'test_*.py'
-shellcheck -s sh sidestore/install.sh sidestore/uninstall.sh sidestore/scripts/*.sh
+shellcheck -s sh loopback/install.sh loopback/uninstall.sh loopback/scripts/*.sh
 ```
 
 自动测试使用命令替身检查规则的范围、恢复和清理，并检查实际归档中的静态程序；本地浏览器预览可检查页面和 API 交互，但这些均不执行路由器的真实内核网络路径
