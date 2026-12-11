@@ -1,7 +1,5 @@
 # 回环助手
 
-作者：淮城一只猫
-
 手机连接主 LAN 的 Wi-Fi 后，通过路由器上的独立服务访问 `10.7.0.1`，手机无需开启 VPN
 
 本插件只为回环建立 `ssloop0` TUN 接口，普通上网继续使用现有 Magic Catling 2，首次安装默认停用
@@ -92,7 +90,7 @@ SideStore 的 VPN 自动发现和手动地址设置随版本变化，如果当�
 需要 Python 3、Rustup 和可下载依赖的网络，项目固定 Rust `1.85.1` 和 `aarch64-unknown-linux-musl` 目标，使用随 Rust 提供的 `rust-lld` 链接
 
 ```sh
-cd Merlin/SideStoreLoopback
+cd Merlin/Loopback
 python3 build.py
 ```
 
