@@ -42,6 +42,14 @@ case "$2" in
             log_event "$result"
         fi
         ;;
+    clear_logs)
+        # 原地截断日志，让运行中的程序继续写入同一个文件
+        if output=$({ : > "$LOG"; } 2>&1); then
+            result="日志已清空"
+        else
+            result="操作失败：无法清空日志：$output"
+        fi
+        ;;
     logs)
         if [ -r "$LOG" ]; then
             result=$(tail -n 60 "$LOG")

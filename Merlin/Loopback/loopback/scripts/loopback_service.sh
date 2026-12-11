@@ -10,6 +10,7 @@ LOCK=/tmp/loopback.lock
 TUN=ssloop0
 PEER=10.7.0.1/32
 TABLE=10701
+PROC=/proc
 
 fail() {
     echo "$*" >&2
@@ -17,13 +18,43 @@ fail() {
     return 1
 }
 
+process_is_ours() {
+    process_candidate=$1
+    case "$process_candidate" in ''|*[!0-9]*) return 1 ;; esac
+    process_exe=$(readlink "$PROC/$process_candidate/exe" 2>/dev/null) || return 1
+    # 覆盖安装可能已移除旧程序的目录项，但原进程仍持有旧 inode
+    process_exe=${process_exe%" (deleted)"}
+    [ "$process_exe" = "$binary_path" ] || return 1
+    # 仅确认程序名不够，必须实际持有本插件的专用 TUN
+    for info in "$PROC/$process_candidate/fdinfo/"*; do
+        [ -r "$info" ] || continue
+        if awk -v tun="$TUN" '$1 == "iff:" && $2 == tun { found = 1 } END { exit !found }' "$info"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 running() {
-    [ -r "$STATE/pid" ] || return 1
-    pid=$(cat "$STATE/pid")
-    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
     # /koolshare 通常是符号链接，/proc 中记录的是解析后的路径
     binary_path=$(readlink -f "$BINARY" 2>/dev/null)
-    [ -n "$binary_path" ] && [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$binary_path" ]
+    if [ -z "$binary_path" ]; then
+        binary_dir=$(readlink -f "${BINARY%/*}" 2>/dev/null) || return 1
+        binary_path=$binary_dir/${BINARY##*/}
+    fi
+    pid=$(cat "$STATE/pid" 2>/dev/null)
+    if process_is_ours "$pid"; then return 0; fi
+    # PID 记录被旧版清理时，从实际的 TUN 持有者恢复，不接管其他进程
+    for executable in "$PROC/"[0-9]*/exe; do
+        candidate_pid=${executable%/exe}
+        candidate_pid=${candidate_pid##*/}
+        if process_is_ours "$candidate_pid"; then
+            pid=$candidate_pid
+            mkdir -p "$STATE" && printf '%s\n' "$pid" > "$STATE/pid" || return 1
+            return 0
+        fi
+    done
+    return 1
 }
 
 lock() {
@@ -60,21 +91,63 @@ load_lan() {
     ')
 }
 
+# 远程回环只接纳一个 IPv4 客户端，接口由内核路由识别并经 wg 确认
+load_remote() {
+    remote_if=
+    remote_client=
+    dbus remove loopback_remote_error || :
+    [ "$(dbus get loopback_remote_enable)" = 1 ] || return 0
+    candidate=$(dbus get loopback_remote_client)
+    [ -n "$candidate" ] || candidate=10.6.0.2
+    if ! printf '%s\n' "$candidate" | awk -F . '
+        NF != 4 { exit 1 }
+        { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || $i > 255 || length($i) > 3 || (length($i) > 1 && substr($i, 1, 1) == "0")) exit 1 }
+        $1 == 0 || $1 == 127 || $1 >= 224 { exit 1 }
+        END { if (NR != 1) exit 1 }
+    '; then
+        dbus set 'loopback_remote_error=WireGuard 客户端地址必须是单个有效 IPv4 地址'
+        return 0
+    fi
+    if [ "$candidate" = 10.7.0.0 ] || [ "$candidate" = 10.7.0.1 ]; then
+        dbus set 'loopback_remote_error=WireGuard 客户端地址不能占用回环地址'
+        return 0
+    fi
+    route=$(ip -4 route get "$candidate" 2>/dev/null) || route=
+    candidate_if=$(printf '%s\n' "$route" | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+    case "$candidate_if" in
+        ''|*[!a-zA-Z0-9_.-]*) candidate_if= ;;
+    esac
+    if [ -z "$candidate_if" ] || ! wg show "$candidate_if" allowed-ips 2>/dev/null | awk -v client="$candidate/32" '
+        { for (i = 2; i <= NF; i++) { gsub(/,/, "", $i); if ($i == client) found = 1 } }
+        END { exit !found }
+    '; then
+        dbus set 'loopback_remote_error=未找到分配给此客户端 /32 的 WireGuard 对端，主 LAN 回环仍可使用'
+        return 0
+    fi
+    remote_if=$candidate_if
+    remote_client=$candidate/32
+}
+
 allocate_preferences() {
     existing_rules=$(ip rule show) || return 1
-    chosen=$(printf '%s\n' "$existing_rules" | awk '
+    needed=2
+    [ -z "$remote_if" ] || needed=4
+    chosen=$(printf '%s\n' "$existing_rules" | awk -v needed="$needed" '
         { sub(/:$/, "", $1); used[$1] = 1 }
         END {
-            for (priority = 1; priority < 32766 && count < 2; priority++) {
+            for (priority = 1; priority < 32766 && count < needed; priority++) {
                 if (!(priority in used)) { print priority; count++ }
             }
-            if (count < 2) exit 1
+            if (count < needed) exit 1
         }
     ') || { fail "没有可用的回环策略路由优先级"; return 1; }
-    # 输出是两个经过筛选的整数，有意按空白拆分
+    # 输出是经过筛选的整数，有意按空白拆分
     # shellcheck disable=SC2086
     set -- $chosen
-    printf '%s\n' "$1" > "$STATE/in_pref" && printf '%s\n' "$2" > "$STATE/out_pref"
+    printf '%s\n' "$1" > "$STATE/in_pref" && printf '%s\n' "$2" > "$STATE/out_pref" || return 1
+    if [ "$needed" = 4 ]; then
+        printf '%s\n' "$3" > "$STATE/remote_in_pref" && printf '%s\n' "$4" > "$STATE/remote_out_pref" || return 1
+    fi
 }
 
 load_preferences() {
@@ -108,15 +181,11 @@ ensure_firewall() {
         set -- $pair
         iptables -t "$1" -S "$2" >/dev/null 2>&1 || iptables -t "$1" -N "$2" || return 1
     done
-    # 在连接跟踪前排除原始包和反射包，避免被当成普通 NAT 会话处理
-    ensure_rule raw SSLOOP_RAW -i "$lan_if" -s "$lan_cidr" -d "$PEER" -j NOTRACK || return 1
-    ensure_rule raw SSLOOP_RAW -i "$TUN" -s "$PEER" -d "$lan_cidr" -j NOTRACK || return 1
-    # ACCEPT 只结束本表的处理，跳过后续代理标记，不放开其他流量
-    ensure_rule mangle SSLOOP_MANGLE -i "$lan_if" -s "$lan_cidr" -d "$PEER" -j ACCEPT || return 1
-    ensure_rule mangle SSLOOP_MANGLE -i "$TUN" -s "$PEER" -d "$lan_cidr" -j ACCEPT || return 1
-    ensure_rule filter SSLOOP_FORWARD -i "$lan_if" -o "$TUN" -s "$lan_cidr" -d "$PEER" -j ACCEPT || return 1
-    ensure_rule filter SSLOOP_FORWARD -i "$TUN" -o "$lan_if" -s "$PEER" -d "$lan_cidr" -j ACCEPT || return 1
-    # 非主 LAN 来源不应借用这个接口访问设备服务
+    ensure_source_firewall "$lan_if" "$lan_cidr" || return 1
+    if [ -n "$remote_if" ]; then
+        ensure_source_firewall "$remote_if" "$remote_client" || return 1
+    fi
+    # 只有主 LAN 和明确指定的 WireGuard 客户端可以借用回环接口
     ensure_rule filter SSLOOP_FORWARD -o "$TUN" -j DROP || return 1
     ensure_rule filter SSLOOP_FORWARD -i "$TUN" -j DROP || return 1
     ensure_first_jump raw PREROUTING SSLOOP_RAW || return 1
@@ -124,30 +193,45 @@ ensure_firewall() {
     ensure_first_jump filter FORWARD SSLOOP_FORWARD
 }
 
+ensure_source_firewall() {
+    source_if=$1
+    source_cidr=$2
+    # 原始包和反射包均绕过连接跟踪，避免反向连接被 NAT 或状态防火墙截断
+    ensure_rule raw SSLOOP_RAW -i "$source_if" -s "$source_cidr" -d "$PEER" -j NOTRACK || return 1
+    ensure_rule raw SSLOOP_RAW -i "$TUN" -s "$PEER" -d "$source_cidr" -j NOTRACK || return 1
+    ensure_rule mangle SSLOOP_MANGLE -i "$source_if" -s "$source_cidr" -d "$PEER" -j ACCEPT || return 1
+    ensure_rule mangle SSLOOP_MANGLE -i "$TUN" -s "$PEER" -d "$source_cidr" -j ACCEPT || return 1
+    ensure_rule filter SSLOOP_FORWARD -i "$source_if" -o "$TUN" -s "$source_cidr" -d "$PEER" -j ACCEPT || return 1
+    ensure_rule filter SSLOOP_FORWARD -i "$TUN" -o "$source_if" -s "$PEER" -d "$source_cidr" -j ACCEPT
+}
+
+ensure_policy_rule() {
+    pref=$1
+    rule_if=$2
+    destination=$3
+    rule_lookup=$4
+    # ip rule show 会省略 /32，其他 CIDR 保持原样
+    display_destination=${destination%/32}
+    expected="from all to $display_destination iif $rule_if lookup $rule_lookup"
+    line=$(ip rule show | awk -v key="$pref:" '$1 == key {$1=""; sub(/^ /, ""); print}')
+    if [ -z "$line" ]; then
+        ip rule add pref "$pref" iif "$rule_if" to "$destination" lookup "$rule_lookup" || return 1
+    else
+        [ "$line" = "$expected" ] || return 1
+    fi
+    actual=$(ip rule show | awk -v key="$pref:" '$1 == key {$1=""; sub(/^ /, ""); print}')
+    [ "$actual" = "$expected" ]
+}
+
 ensure_routes() {
     load_preferences || return 1
     ip route replace "$PEER" dev "$TUN" table "$TABLE" || return 1
-    for pref in "$IN_PREF" "$OUT_PREF"; do
-        line=$(ip rule show | awk -v key="$pref:" '$1 == key {$1=""; sub(/^ /, ""); print}')
-        if [ "$pref" = "$IN_PREF" ]; then
-            expected="from all to 10.7.0.1 iif $lan_if lookup $TABLE"
-            if [ -z "$line" ]; then
-                ip rule add pref "$pref" iif "$lan_if" to "$PEER" lookup "$TABLE" || return 1
-            else
-                [ "$line" = "$expected" ] || return 1
-            fi
-        else
-            expected="from all to $lan_cidr iif $TUN lookup main"
-            if [ -z "$line" ]; then
-                ip rule add pref "$pref" iif "$TUN" to "$lan_cidr" lookup main || return 1
-            else
-                [ "$line" = "$expected" ] || return 1
-            fi
-        fi
-        # Linux 允许同一优先级出现多条规则，不能将并发插入误认成自己的规则
-        actual=$(ip rule show | awk -v key="$pref:" '$1 == key {$1=""; sub(/^ /, ""); print}')
-        [ "$actual" = "$expected" ] || return 1
-    done
+    ensure_policy_rule "$IN_PREF" "$lan_if" "$PEER" "$TABLE" || return 1
+    ensure_policy_rule "$OUT_PREF" "$TUN" "$lan_cidr" main || return 1
+    if [ -n "$remote_if" ]; then
+        ensure_policy_rule "$(cat "$STATE/remote_in_pref")" "$remote_if" "$PEER" "$TABLE" || return 1
+        ensure_policy_rule "$(cat "$STATE/remote_out_pref")" "$TUN" "$remote_client" main || return 1
+    fi
 }
 
 remove_firewall() {
@@ -173,6 +257,10 @@ remove_routes() {
         ip rule del pref "$IN_PREF" iif "$old_if" to "$PEER" lookup "$TABLE" 2>/dev/null || :
         ip rule del pref "$OUT_PREF" iif "$TUN" to "$old_cidr" lookup main 2>/dev/null || :
     fi
+    if [ -s "$STATE/remote_if" ] && [ -r "$STATE/remote_in_pref" ] && [ -r "$STATE/remote_out_pref" ]; then
+        ip rule del pref "$(cat "$STATE/remote_in_pref")" iif "$(cat "$STATE/remote_if")" to "$PEER" lookup "$TABLE" 2>/dev/null || :
+        ip rule del pref "$(cat "$STATE/remote_out_pref")" iif "$TUN" to "$(cat "$STATE/remote_client")" lookup main 2>/dev/null || :
+    fi
     ip route del "$PEER" dev "$TUN" table "$TABLE" 2>/dev/null || :
 }
 
@@ -192,13 +280,17 @@ stop_runtime() {
         fi
     fi
     remove_firewall || return 1
-    rm -f "$STATE/pid" "$STATE/lan_if" "$STATE/lan_cidr" "$STATE/in_pref" "$STATE/out_pref"
+    rm -f "$STATE/pid" "$STATE/lan_if" "$STATE/lan_cidr" "$STATE/in_pref" "$STATE/out_pref" \
+        "$STATE/remote_if" "$STATE/remote_client" "$STATE/remote_in_pref" "$STATE/remote_out_pref"
 }
 
 start_runtime() {
     load_lan || return 1
+    load_remote
     if running; then
-        if [ "$(cat "$STATE/lan_if")" = "$lan_if" ] && [ "$(cat "$STATE/lan_cidr")" = "$lan_cidr" ]; then
+        if [ "$(cat "$STATE/lan_if" 2>/dev/null)" = "$lan_if" ] && [ "$(cat "$STATE/lan_cidr" 2>/dev/null)" = "$lan_cidr" ] &&
+            [ "$(cat "$STATE/remote_if" 2>/dev/null)" = "$remote_if" ] &&
+            [ "$(cat "$STATE/remote_client" 2>/dev/null)" = "$remote_client" ]; then
             if ! ensure_firewall || ! ensure_routes; then
                 fail "无法恢复回环路由或防火墙规则"
                 return 1
@@ -228,6 +320,8 @@ start_runtime() {
     mkdir -p "$STATE" || return 1
     echo "$lan_if" > "$STATE/lan_if"
     echo "$lan_cidr" > "$STATE/lan_cidr"
+    echo "$remote_if" > "$STATE/remote_if"
+    echo "$remote_client" > "$STATE/remote_client"
     allocate_preferences || { stop_runtime; return 1; }
     "$BINARY" --tun-name "$TUN" >> /tmp/loopback.log 2>&1 &
     child_pid=$!
@@ -254,11 +348,11 @@ start_runtime() {
 
 status() {
     if running; then
-        echo "进程：运行中（PID $pid）"
+        echo "进程：运行中（PID ${pid}）"
         if [ -d "/sys/class/net/$TUN" ]; then
             echo "接口：$TUN"
             echo "回环地址：10.7.0.1"
-            echo "来源接口：$(cat "$STATE/lan_if")"
+            echo "来源接口：$(cat "$STATE/lan_if" 2>/dev/null)"
             echo "送入回环：$(cat "/sys/class/net/$TUN/statistics/tx_packets") 包"
             echo "反射回送：$(cat "/sys/class/net/$TUN/statistics/rx_packets") 包"
         else
@@ -268,6 +362,16 @@ status() {
         echo "进程：已停止"
     fi
     echo "开机启动：$(dbus get loopback_enable)"
+    echo "远程开关：$(dbus get loopback_remote_enable)"
+    configured_client=$(dbus get loopback_remote_client)
+    echo "远程客户端：${configured_client:-10.6.0.2}"
+    if running && [ -n "$(cat "$STATE/remote_if" 2>/dev/null)" ]; then
+        echo "远程接口：$(cat "$STATE/remote_if")"
+        active_client=$(cat "$STATE/remote_client")
+        echo "远程生效客户端：${active_client%/32}"
+    fi
+    remote_error=$(dbus get loopback_remote_error)
+    [ -z "$remote_error" ] || echo "远程提示：$remote_error"
     error=$(dbus get loopback_error)
     [ -z "$error" ] || echo "最近错误：$error"
     return 0
@@ -299,6 +403,7 @@ case "$action" in
         cru d Loopback
         stop_runtime || exit 1
         dbus remove loopback_error || :
+        dbus remove loopback_remote_error || :
         ;;
     shutdown)
         cru d Loopback

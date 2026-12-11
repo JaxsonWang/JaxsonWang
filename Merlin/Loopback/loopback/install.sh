@@ -11,7 +11,8 @@ DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 
 enabled=$(dbus get loopback_enable || :)
 if [ -x /koolshare/scripts/loopback_service.sh ]; then
-    /koolshare/scripts/loopback_service.sh stop
+    # 使用安装包中的新版识别逻辑，先收回旧版遗留的 TUN 进程
+    "$DIR/scripts/loopback_service.sh" shutdown
 fi
 # 早期服务带有 _loopback 后缀，以专用接口、地址和路由表确认归属
 for legacy_service in /koolshare/scripts/*_loopback_service.sh; do
@@ -68,7 +69,7 @@ ln -sf /koolshare/scripts/loopback_shutdown.sh /koolshare/init.d/T99loopback.sh
 version=$(cat "$DIR/version")
 dbus set softcenter_module_loopback_name=loopback
 dbus set 'softcenter_module_loopback_title=回环助手'
-dbus set 'softcenter_module_loopback_description=为局域网内的侧载应用提供本机回环，手机无需另开回环 VPN'
+dbus set 'softcenter_module_loopback_description=为主 LAN 及指定 WireGuard 客户端提供回环，手机无需另开回环 VPN'
 dbus set 'softcenter_module_loopback_author=淮城一只猫'
 dbus set 'softcenter_module_loopback_tags=工具 网络'
 dbus set "softcenter_module_loopback_version=$version"

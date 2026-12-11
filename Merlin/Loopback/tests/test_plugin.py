@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import ipaddress
 from pathlib import Path
 import subprocess
 import sys
@@ -17,8 +18,14 @@ class FirewallTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.root = Path(self.directory.name)
+        self.binary = self.root / "jffs/.koolshare/bin/loopback"
+        self.binary.parent.mkdir(parents=True)
+        self.binary.touch()
+        (self.root / "koolshare").symlink_to(self.root / "jffs/.koolshare", target_is_directory=True)
+        (self.root / "proc").mkdir()
         self.state_path = self.root / "router.json"
         self.initial = {
+            "dbus": {},
             "tables": {
                 "raw": {"PREROUTING": [["-j", "MAGIC_RAW"]]},
                 "mangle": {"PREROUTING": [["-j", "MERLINCLASH"]]},
@@ -45,7 +52,10 @@ class FirewallTests(unittest.TestCase):
         script = FUNCTIONS + '''
 iptables() { "$SIM_PYTHON" "$SIM_HELPER" iptables "$@"; }
 ip() { "$SIM_PYTHON" "$SIM_HELPER" ip "$@"; }
+dbus() { "$SIM_PYTHON" "$SIM_HELPER" dbus "$@"; }
 STATE=$SIM_RUNTIME
+PROC=$SIM_RUNTIME/proc
+BINARY=$SIM_RUNTIME/koolshare/bin/loopback
 lan_if=br0
 lan_cidr=192.168.50.0/24
 ''' + body
@@ -140,31 +150,164 @@ ip() { printf '    inet 192.168.50.1/24 brd 192.168.50.255 scope global br0\\n';
 load_lan && [ "$lan_cidr" = 192.168.50.0/24 ]
 ''')
 
-    def test_process_identity_resolves_koolshare_symlink(self):
-        (self.root / "pid").write_text("4242\n")
-        self.run_shell('''
-readlink() {
-    case "$1" in
-        -f) echo /jffs/.koolshare/bin/loopback ;;
-        /proc/4242/exe) echo /jffs/.koolshare/bin/loopback ;;
-        *) return 1 ;;
-    esac
+    def test_remote_firewall_allows_only_selected_client_and_loopback(self):
+        body = """
+remote_if=wgs1
+remote_client=10.6.0.2/32
+allocate_preferences && ensure_firewall && ensure_routes
+"""
+        self.run_shell(body)
+        once = self.state()
+        self.run_shell("remote_if=wgs1; remote_client=10.6.0.2/32; ensure_firewall && ensure_routes")
+        self.assertEqual(self.state(), once)
+        rules = once["tables"]["filter"]["SSLOOP_FORWARD"]
+
+        def verdict(incoming, outgoing, source, destination):
+            packet = {"-i": incoming, "-o": outgoing, "-s": source, "-d": destination}
+            for row in rules:
+                fields = dict(zip(row[::2], row[1::2]))
+                matches = True
+                for key, actual in packet.items():
+                    if key not in fields:
+                        continue
+                    if key in ("-s", "-d"):
+                        matches &= ipaddress.ip_address(actual) in ipaddress.ip_network(fields[key])
+                    else:
+                        matches &= actual == fields[key]
+                if matches:
+                    return fields["-j"]
+            return "RETURN"
+
+        self.assertEqual(verdict("wgs1", "ssloop0", "10.6.0.2", "10.7.0.1"), "ACCEPT")
+        self.assertEqual(verdict("ssloop0", "wgs1", "10.7.0.1", "10.6.0.2"), "ACCEPT")
+        self.assertEqual(verdict("wgs1", "ssloop0", "10.6.0.3", "10.7.0.1"), "DROP")
+        self.assertEqual(verdict("eth0", "ssloop0", "10.6.0.2", "10.7.0.1"), "DROP")
+        self.assertEqual(verdict("wgs1", "ssloop0", "10.6.0.2", "10.7.0.2"), "DROP")
+        self.assertEqual(verdict("ssloop0", "wgs1", "10.7.0.1", "10.6.0.3"), "DROP")
+        self.assertEqual(verdict("br0", "ssloop0", "192.168.50.3", "10.7.0.1"), "ACCEPT")
+        self.assertEqual(verdict("br0", "eth0", "192.168.50.3", "1.1.1.1"), "RETURN")
+        self.assertEqual(once["rules"]["3"], "to 10.7.0.1 iif wgs1 lookup 10701")
+        self.assertEqual(once["rules"]["4"], "to 10.6.0.2 iif ssloop0 lookup main")
+        self.assertIn(["-i", "wgs1", "-s", "10.6.0.2/32", "-d", "10.7.0.1/32", "-j", "NOTRACK"], once["tables"]["raw"]["SSLOOP_RAW"])
+        changed = self.state()
+        del changed["rules"]["3"]
+        changed["tables"]["raw"] = {"PREROUTING": [["-j", "MAGIC_RAW"]]}
+        self.state_path.write_text(json.dumps(changed))
+        self.run_shell("remote_if=wgs1; remote_client=10.6.0.2/32; ensure_firewall && ensure_routes")
+        self.assertEqual(self.state(), once)
+
+    def test_remote_cleanup_and_reconfiguration_preserve_other_rules(self):
+        for name, value in (("lan_if", "br0"), ("lan_cidr", "192.168.50.0/24"), ("remote_if", "wgs1"), ("remote_client", "10.6.0.2/32")):
+            (self.root / name).write_text(value + "\n")
+        self.run_shell("remote_if=wgs1; remote_client=10.6.0.2/32; allocate_preferences && ensure_firewall && ensure_routes")
+        self.run_shell("remove_routes && remove_firewall")
+        self.assertEqual(self.state(), self.initial)
+        self.run_shell("remote_if=; remote_client=; allocate_preferences && ensure_firewall && ensure_routes")
+        self.assertFalse(any("wgs1" in str(row) or "10.6.0.2" in str(row) for rows in self.state()["tables"].values() for row in rows.values()))
+
+    def test_remote_discovery_requires_an_actual_wireguard_interface(self):
+        self.run_shell("""
+dbus set loopback_remote_enable=1
+dbus set loopback_remote_client=10.6.0.2
+ip() { echo '10.6.0.2 dev wgs1 src 10.6.0.1'; }
+wg() { [ "$*" = 'show wgs1 allowed-ips' ] && printf 'client-key\t10.6.0.2/32\n'; }
+load_remote && [ "$remote_if" = wgs1 ] && [ "$remote_client" = 10.6.0.2/32 ]
+""")
+        self.run_shell("""
+ip() {
+    if [ "$1" = -4 ]; then echo '10.6.0.2 via 192.168.50.1 dev br0';
+    else "$SIM_PYTHON" "$SIM_HELPER" ip "$@"; fi
 }
-running
-''')
+wg() { return 1; }
+load_remote && [ -z "$remote_if" ] && [ -z "$remote_client" ] && [ -n "$(dbus get loopback_remote_error)" ]
+ensure_firewall && ensure_routes
+""")
+        self.assertEqual(len(self.state()["tables"]["filter"]["SSLOOP_FORWARD"]), 4)
+        self.run_shell("""
+ip() { echo '10.6.0.2 dev wgs1 src 10.6.0.1'; }
+wg() { printf 'other-key\t0.0.0.0/0\n'; }
+load_remote && [ -z "$remote_if" ] && [ -n "$(dbus get loopback_remote_error)" ]
+""")
+
+    def test_invalid_remote_addresses_do_not_reach_route_discovery(self):
+        for address in ("10.6.0.0/24", "10.6.0.999", "127.0.0.1", "0.0.0.0", "224.0.0.1", "10.7.0.1", "10.7.0.0", "10.06.0.2", "10.6.0.2\n10.6.0.3", "10.6.0.2; echo bad"):
+            with self.subTest(address=address):
+                state = self.state()
+                state["dbus"] = {"loopback_remote_enable": "1", "loopback_remote_client": address}
+                self.state_path.write_text(json.dumps(state))
+                result = self.run_shell("""
+ip() { echo unexpected-route-discovery >&2; return 1; }
+load_remote && [ -z "$remote_if" ] && [ -n "$(dbus get loopback_remote_error)" ]
+""")
+                self.assertNotIn("unexpected-route-discovery", result.stderr)
+
+    def test_status_distinguishes_requested_client_from_active_rules(self):
+        result = self.run_shell("""
+dbus set loopback_remote_enable=0
+dbus set loopback_remote_client=10.6.0.3
+printf 'wgs1\n' > "$STATE/remote_if"
+printf '10.6.0.2/32\n' > "$STATE/remote_client"
+running() { return 0; }
+status
+""")
+        self.assertIn("远程客户端：10.6.0.3", result.stdout)
+        self.assertIn("远程生效客户端：10.6.0.2", result.stdout)
+        self.assertIn("远程接口：wgs1", result.stdout)
+
+    def make_process(self, pid, executable=None, tun="ssloop0", deleted=False):
+        process = self.root / "proc" / str(pid)
+        (process / "fdinfo").mkdir(parents=True)
+        target = str(Path(executable).resolve() if executable else self.binary.resolve()) + (" (deleted)" if deleted else "")
+        (process / "exe").symlink_to(target)
+        if tun:
+            (process / "fdinfo/3").write_text(f"pos:\t0\niff:\t{tun}\n")
+        return process
+
+    def test_process_identity_resolves_koolshare_symlink(self):
+        self.make_process(4242)
+        (self.root / "pid").write_text("4242\n")
+        self.run_shell('running && [ "$pid" = 4242 ]')
+
+    def test_deleted_executable_is_still_owned_when_holding_plugin_tun(self):
+        self.make_process(4242, deleted=True)
+        (self.root / "pid").write_text("4242\n")
+        self.run_shell('running && [ "$pid" = 4242 ]')
+
+    def test_lost_pid_is_recovered_from_the_actual_tun_holder(self):
+        self.make_process(4242, deleted=True)
+        self.run_shell('running && [ "$pid" = 4242 ]')
+        self.assertEqual((self.root / "pid").read_text(), "4242\n")
 
     def test_foreign_process_with_reused_pid_is_not_owned(self):
+        self.make_process(4242, executable="/usr/sbin/httpd")
         (self.root / "pid").write_text("4242\n")
-        self.run_shell('''
-readlink() {
-    case "$1" in
-        -f) echo /jffs/.koolshare/bin/loopback ;;
-        /proc/4242/exe) echo /usr/sbin/httpd ;;
-        *) return 1 ;;
-    esac
+        self.run_shell('running', success=False)
+
+    def test_same_binary_with_another_tun_is_not_owned(self):
+        self.make_process(4242, tun="other0")
+        (self.root / "pid").write_text("4242\n")
+        self.run_shell('running', success=False)
+
+    def test_process_without_a_tun_is_not_adopted(self):
+        self.make_process(4242, tun=None)
+        self.run_shell('running', success=False)
+        self.assertFalse((self.root / "pid").exists())
+
+    def test_shutdown_recovers_owned_pid_without_signalling_foreign_process(self):
+        foreign = self.make_process(4242, executable="/usr/sbin/httpd")
+        self.make_process(4243, deleted=True)
+        (self.root / "pid").write_text("4242\n")
+        self.run_shell("""
+kill() {
+    printf '%s\n' "$1" >> "$STATE/signals"
+    rm -f "$PROC/$1/exe" "$PROC/$1/fdinfo/3"
 }
-running
-''', success=False)
+sleep() { :; }
+stop_runtime
+""")
+        self.assertEqual((self.root / "signals").read_text(), "4243\n")
+        self.assertTrue((foreign / "exe").is_symlink())
+        self.assertFalse((self.root / "pid").exists())
 
 
 class PackageTests(unittest.TestCase):
@@ -182,6 +325,9 @@ class PackageTests(unittest.TestCase):
                 if member.isfile():
                     with self.subTest(resource=member.name):
                         self.assertNotIn(b"sidestore", package.extractfile(member).read().lower())
+            for source in (ROOT / module).rglob("*"):
+                if source.is_file():
+                    self.assertEqual(package.extractfile(module + "/" + source.relative_to(ROOT / module).as_posix()).read(), source.read_bytes(), source)
             self.assertEqual(package.extractfile(module + "/.valid").read(), b"hnd\n")
             self.assertEqual(package.extractfile(module + "/version").read().decode().strip(), metadata["version"])
             self.assertTrue(package.getmember(module + "/install.sh").mode & 0o111)
@@ -252,6 +398,44 @@ fi
             request("status")
             self.assertEqual(request("logs"), saved.rstrip("\n"))
             self.assertEqual(log.read_text(), saved)
+
+    def test_clear_logs_preserves_open_writer_and_reports_failure(self):
+        source = (ROOT / "loopback/scripts/loopback_api.sh").read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "service.log"
+            service = root / "service.sh"
+            marker = root / "service-called"
+            service.write_text(f'#!/bin/sh\ntouch "{marker}"\nexit 99\n')
+            service.chmod(0o755)
+            source = source.replace('. /koolshare/scripts/base.sh', '''http_response() { printf '%s' "$1"; }''')
+            source = source.replace('SERVICE=/koolshare/scripts/loopback_service.sh', f'SERVICE="{service}"')
+            source = source.replace('LOG=/tmp/loopback.log', f'LOG="{log}"')
+            api = root / "api.sh"
+            api.write_text(source)
+
+            def request(action):
+                result = subprocess.run(["sh", str(api), "12345678", action], text=True, capture_output=True, check=True)
+                return json.loads('{"result":"' + result.stdout + '"}')["result"]
+
+            log.write_text("旧日志\n")
+            inode = log.stat().st_ino
+            with log.open("a") as writer:
+                self.assertEqual(request("clear_logs"), "日志已清空")
+                self.assertEqual(log.read_text(), "")
+                self.assertEqual(log.stat().st_ino, inode)
+                writer.write("清空后的新日志\n")
+                writer.flush()
+                self.assertEqual(request("logs"), "清空后的新日志")
+
+            log.unlink()
+            self.assertEqual(request("clear_logs"), "日志已清空")
+            self.assertEqual(log.read_text(), "")
+            log.unlink()
+            log.mkdir()
+            self.assertTrue(request("clear_logs").startswith("操作失败：无法清空日志："))
+            self.assertTrue(log.is_dir())
+            self.assertFalse(marker.exists())
 
     def test_install_upgrade_and_uninstall_use_only_loopback_resources(self):
         metadata = json.loads((ROOT / "config.json.js").read_text())
@@ -362,7 +546,7 @@ fi
                     hook = koolshare / f"init.d/{event}99loopback.sh"
                     self.assertTrue(hook.is_symlink())
                     self.assertTrue(hook.resolve().is_file())
-                expected = (["stop"] if runtime else []) + (["start"] if enabled == "1" else [])
+                expected = (["shutdown" if runtime == "loopback" else "stop"] if runtime else []) + (["start"] if enabled == "1" else [])
                 actions = root / "service-actions"
                 self.assertEqual(actions.read_text().splitlines() if actions.exists() else [], expected)
                 run_router_script(koolshare / "scripts/uninstall_loopback.sh")
