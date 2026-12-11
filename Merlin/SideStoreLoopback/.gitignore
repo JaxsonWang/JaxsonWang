@@ -1,0 +1,3 @@
+/build/
+/release/*
+!/release/sidestore-*-ax86u.tar.gz
