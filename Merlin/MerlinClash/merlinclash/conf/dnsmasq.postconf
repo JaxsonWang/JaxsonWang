@@ -1,0 +1,40 @@
+#!/bin/sh
+. /koolshare/scripts/base.sh
+. /koolshare/scripts/clash_network.sh
+config=$1
+[ -f "$config" ] || exit 1
+# 原有的固件扩展先运行，随后仅临时停用与本插件冲突的全局上游
+previous="$0.before-merlinclash"
+[ ! -x "$previous" ] || "$previous" "$@" || exit 1
+name=$(cat /tmp/merlinclash.active 2>/dev/null)
+lan_ipaddr=$(nvram get lan_ipaddr)
+upstream=
+if [ "$(dbus get merlinclash_enable)" = 1 ] && [ "$(dbus get merlinclash_ipt_closeproxy_sw)" != 1 ] &&
+   { [ "$config" = /etc/dnsmasq.conf ] || [ "$(dbus get merlinclash_ipt_proxyiot_sw)" = 1 ]; } &&
+   [ -n "$name" ] && mc_dns_endpoint "/koolshare/merlinclash/yaml_use/$name.yaml" &&
+   [ -n "$mc_dns_port" ] && mc_listens "$mc_dns_port" udp; then
+    upstream="$mc_dns_host#$mc_dns_port"
+fi
+
+# 原指令留在原位，重复执行或服务退出时可无损还原，也不影响按域名指定的上游
+tmp="$config.mc.$$"
+trap 'rm -f "$tmp"' EXIT
+awk -v server="$upstream" '
+    /^# MerlinClash begin$/ {block=1;next}
+    /^# MerlinClash end$/ {block=0;next}
+    block {next}
+    {
+        sub(/^# MerlinClash saved /,"")
+        if (server!="" && $0 ~ /^[ \t]*(no-resolv([ \t]|$)|servers-file=|resolv-file=|server=[^\/])/)
+            printf "# MerlinClash saved "
+        print
+    }
+    END {
+        if (server!="") {
+            print "# MerlinClash begin"
+            print "no-resolv"
+            print "server=" server
+            print "# MerlinClash end"
+        }
+    }
+' "$config" > "$tmp" && cat "$tmp" > "$config"

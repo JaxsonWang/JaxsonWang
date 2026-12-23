@@ -1,0 +1,9 @@
+# 预编译依赖只随离线安装包发布
+/merlinclash/bin64/
+/merlinclash/dashboard/
+/merlinclash/clash/Shanghai
+/helper/helper
+/helper/*.test
+/coverage.out
+/release/*
+!/release/merlinclash-1.4.14-arm64.tar.gz

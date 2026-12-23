@@ -1,0 +1,178 @@
+/* 仅用于诊断和实时连接，不覆盖固件页面及其他弹窗 */
+#app .mcDialog.mcMonitor {
+    --line: #3b5057;
+    --muted: #b1c6ce;
+    --accent: #68dfce;
+    --surface: #1a292f;
+    background: #22333a;
+    color: #edf5f7;
+    border-color: #506970;
+    border-radius: 12px;
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-variant-numeric: tabular-nums;
+    width: min(902px, 94vw);
+}
+#app .mcMonitor [hidden] { display: none !important; }
+#app .mcMonitor h2 {
+    background: #293e46;
+    border-color: var(--line);
+    padding: 17px 22px;
+    display: flex;
+    gap: 11px;
+    align-items: center;
+    font-size: 18px; font-family: inherit; font-weight: 600;
+}
+#app .mcMonitor svg { flex: none; width: 22px; height: 22px; stroke: var(--accent); fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#app .mcMonitor .mcBody { padding: 19px 22px; }
+#app .mcMonitor .mcBody > :not([hidden]) ~ :not([hidden]) { margin-top: 15px; }
+#app .mcMonitor .mcActionsBar { padding: 14px 22px; background: #1d2e35; border-color: var(--line); gap: 10px; }
+#app .mcMonitor .button_gen, #app .mcMonitor .mcTool {
+    appearance: none;
+    margin: 0;
+    padding: 0 15px;
+    min-width: 0;
+    width: auto;
+    height: 34px;
+    border: 1px solid #526a74;
+    border-radius: 6px;
+    background: #2e444d;
+    color: #e3eef2;
+    font: 500 13px/32px -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    cursor: pointer;
+    text-shadow: none;
+    box-shadow: none;
+}
+#app .mcMonitor .button_gen:first-child { margin-right: auto; }
+#app .mcMonitor .mcPrimary { background: #60daca; border-color: #60daca; color: #0b3434; font-weight: bold; }
+#app .mcMonitor #mcDisconnect:enabled { background: #452f35; border-color: #905358; color: #ffb5ac; }
+#app .mcMonitor input[type=button]:enabled:hover { filter: brightness(1.16); }
+#app .mcMonitor input:disabled { opacity: .48; cursor: default; }
+#app .mcMonitor :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#app .mcMonitor .mcTools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+#app .mcMonitor .mcTools input[type=search], #app .mcMonitor select {
+    box-sizing: border-box; width: min(300px, 100%); height: 34px; padding: 0 12px;
+    background: var(--surface); color: #f5f8f9; border: 1px solid #4a626d; border-radius: 6px; font-size: 13px;
+}
+#app .mcMonitor #mcFilter { width: 100%; padding-left: 36px; }
+#app .mcMonitor #mcFilter::placeholder { color: #a1b6bd; }
+#app .mcMonitor .mcSearch { flex: 1 1 190px; position: relative; margin: 0; }
+#app .mcMonitor .mcSearch svg { position: absolute; left: 11px; top: 8px; width: 18px; height: 18px; stroke: var(--muted); }
+#app .mcMonitor .mcList, #app .mcMonitor #mcChecks {
+    overflow: auto; border: 1px solid var(--line); background: var(--surface); border-radius: 8px;
+}
+#app #mcTraffic {
+    width: min(1150px, 96vw);
+    max-width: 96vw;
+    border-radius: 5px;
+    background: #414d51;
+    --surface: #2e393d;
+    --line: #263135;
+    --muted: #d2e0e5;
+}
+#app #mcTraffic h2 {
+    padding: 11px 14px;
+    background: linear-gradient(#8f9ea4, #66757c);
+    text-shadow: 1px 1px 1px #414c51;
+    font-size: 15px;
+}
+#app #mcTraffic h2 svg { width: 17px; height: 17px; stroke: white; }
+#app #mcTraffic .mcBody { display: flex; flex-direction: column; padding: 12px 15px; }
+#app #mcTraffic .mcTools { flex: none; gap: 8px; }
+#app #mcTraffic .mcBody > :not([hidden]) ~ :not([hidden]) { margin-top: 10px; }
+#app #mcTraffic .mcActionsBar { padding: 10px 15px; background: #354246; }
+#app #mcTraffic .mcList {
+    border: 1px solid #151d20;
+    border-radius: 0;
+    max-height: 64vh;
+    min-height: 68px;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+#app #mcTraffic table {
+    border-spacing: 0;
+    border-collapse: separate;
+    table-layout: fixed;
+    width: 100%;
+    min-width: 850px;
+    font: 12px/1.4 Arial, "Microsoft YaHei", sans-serif;
+}
+#app #mcTraffic th, #app #mcTraffic td {
+    padding: 5px 7px;
+    border: solid #1a2427;
+    border-width: 0 1px 1px 0;
+    text-align: left;
+    vertical-align: middle;
+    overflow-wrap: anywhere;
+    color: white;
+    background: #47595f;
+    font-size: inherit;
+    line-height: inherit;
+}
+#app #mcTraffic th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    height: 24px;
+    background: #2e393d;
+    font-weight: 600;
+}
+#app #mcTraffic td small { display: block; font-size: 11px; color: var(--muted); }
+#app #mcTraffic td .mcIssue { color: #ffdb88; }
+#app #mcTraffic tr > :is(:first-child, :nth-child(3)) { text-align: center; padding-inline: 2px; }
+#app #mcTraffic tr > :nth-last-child(-n+2) { text-align: right; white-space: nowrap; }
+#app #mcTraffic td:nth-last-child(2) { color: #c3e5ff; }
+#app #mcTraffic td:last-child { color: #a3ffeb; }
+#app #mcTraffic tbody tr { cursor: pointer; }
+#app #mcTraffic tbody tr:hover td { background: #52686f; }
+#app #mcTraffic tbody tr:has(:checked) td { background: #255566; }
+#app #mcTraffic input[type=checkbox] {
+    width: 14px; height: 14px; margin: 0; vertical-align: middle; cursor: pointer; accent-color: #35bee0;
+}
+#app #mcOnlyLabel { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+#app .mcMonitor #mcOverride { color: #ffe0a1; }
+#app .mcMonitor #mcRouteInfo { flex: 1; overflow-wrap: anywhere; }
+#app .mcMonitor #mcTotals { display: flex; flex-wrap: wrap; gap: 12px; margin-left: auto; color: var(--muted); font-size: 13px; }
+#app .mcMonitor #mcTotals b { color: #f1fafc; margin-left: 6px; font-weight: 600; }
+#app .mcMonitor .mcListInfo { gap: 8px; color: var(--muted); font-size: 13px; }
+#app .mcMonitor .mcListInfo p { flex: 1 1 210px; color: var(--muted); font-size: 13px; }
+#app .mcMonitor .mcListInfo .mcError { color: #ffcf8c; }
+#app .mcMonitor .mcCaption { font-size: 13px; color: var(--muted); }
+#app .mcMonitor #mcChecks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--line); }
+#app .mcMonitor #mcChecks div { display: flex; align-items: center; gap: 9px; background: var(--surface); padding: 10px 14px; font-size: 13px; overflow-wrap: anywhere; }
+#app .mcMonitor #mcChecks div:last-child:nth-child(odd) { grid-column: 1 / -1; }
+#app .mcMonitor #mcChecks b { flex: none; font-size: 12px; color: var(--accent); font-weight: 600; }
+#app .mcMonitor #mcChecks div:not([class]) b { font-size: 15px; line-height: 1; }
+#app .mcMonitor #mcChecks .mcAlert { background: #412f32; }
+#app .mcMonitor #mcChecks .mcAlert b { color: #ffada5; }
+#app .mcMonitor #mcChecks .mcHint b { color: #ffd58b; }
+#app .mcMonitor #mcCheckCount { font-size: 15px; font-weight: 600; margin-right: auto; }
+#app .mcMonitor #mcResources { color: var(--muted); font-size: 13px; white-space: pre-line; }
+#app .mcMonitor #proc_status { font-size: 13px; line-height: 1.65; background: var(--surface); border-color: #4c626b; }
+@media (max-width: 720px) {
+    #app .mcMonitor #mcChecks { grid-template-columns: 1fr; }
+    #app .mcMonitor .mcBody, #app .mcMonitor h2, #app .mcMonitor .mcActionsBar { padding: 12px; }
+    #app .mcMonitor .mcActionsBar { gap: 7px; }
+    #app .mcMonitor .button_gen { padding: 0 10px; }
+    #app .mcMonitor #mcTotals { margin-left: 0; }
+}
+
+#app .mcDialog#mcProbe { width: min(660px, 94vw); }
+#app #mcProbeRows { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+#app #mcProbeRows > div {
+    display: grid;
+    grid-template-columns: 5em minmax(0, 1fr) fit-content(35%);
+    gap: 4px 10px;
+    align-items: center;
+    padding: 13px 15px;
+    overflow-wrap: anywhere;
+}
+#app #mcProbeRows > div + div { border-top: 1px solid var(--line); }
+#app #mcProbeRows strong { font-weight: 600; }
+#app #mcProbeRows small { display: block; color: var(--muted); margin-top: 2px; font-size: 13px; }
+#app #mcProbeRows span { text-align: right; color: var(--muted); font-size: 13px; }
+#app #mcProbeRows .mcProbeSuccess { color: var(--accent); font-size: 15px; font-weight: 600; }
+#app #mcProbeRows .mcProbeFailure { color: #ffada5; }
+@media (max-width: 560px) {
+    #app #mcProbeRows > div { grid-template-columns: auto 1fr; padding: 11px 12px; }
+    #app #mcProbeRows > div > div { grid-column: 1 / -1; grid-row: 2; font-size: 13px; }
+}
