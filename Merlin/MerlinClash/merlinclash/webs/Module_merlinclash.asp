@@ -39,7 +39,7 @@
 			#app .mcDialog input[type=button], #app .mcDialog input[type=submit],
 			#app .FormTable input.button_gen { text-align: center; text-indent: 0; }
 			#app[skin] .FormTable .ks_btn.mcPadded { padding: 0 12px; }
-			#mcSmartApply[aria-disabled="true"], #mcGatewayApply[aria-disabled="true"] {
+			#mcReleaseCheck[aria-disabled="true"], #mcSmartApply[aria-disabled="true"], #mcGatewayApply[aria-disabled="true"] {
 				cursor: wait;
 				opacity: .6;
 			}
@@ -167,6 +167,8 @@
 			#app .mcDialog .mcError, #app #mcRuntimeStatus.mcError { color: #ffcf8c; }
 			#app .mcDialog.mcMessage, #app .mcDialog.mcCompact { width: min(460px, 94vw); }
 			#app .mcMessage p { white-space: pre-line; font-size: 15px; }
+			#app #mcSectionBar { color: #d0e1e5; font-size: 13px; }
+			#app #mcSection { width: 185px; max-width: 65%; }
 			#app #mcRulesOption:not([hidden]) { display: block; }
 			#app #mcRuntimeStatus { padding: 12px; margin: 0; font-size: 14px; }
 			#app #mcRuntimeRetry { margin: 0 12px 12px; }
@@ -1033,7 +1035,7 @@
         if (!E("detail_status").open) E("detail_status").showModal();
         MCTraffic.summary("");
         $("#proc_status").val("正在读取网络状态…");
-        $("#mcDownload").hide();
+        $("#mcDownload, #mcBundle").hide();
         var id = Date.now() % 100000000;
         function failed() { $("#proc_status").val("读取诊断失败，请刷新重试"); }
         intoQueue({
@@ -1048,7 +1050,7 @@
                     success: function(text) {
                         $("#proc_status").val(text).scrollTop(0).scrollLeft(0);
                         MCTraffic.summary(text);
-                        $("#mcDownload").show();
+                        $("#mcDownload, #mcBundle").show();
                     }
                 });
             }
@@ -1279,10 +1281,18 @@
 					retArea.value = response.replace("BBABBBBC", " ");
 					E("ok_button").style.display = "";
 					retArea.scrollTop = retArea.scrollHeight;
-					if (E("mcLogResume").hidden) {
-						count_down_close1();
-					} else {
+					if (!E("mcLogResume").hidden) {
 						E("mcLogResume").value = "任务结束 · 查看日志";
+					} else if (response.includes("[启动耗时]")) {
+						// 仅完整启动成功时缩短倒计时，失败保留日志供排查
+						if (response.includes("开启MerlinClash成功")) {
+							x = 1;
+							count_down_close1();
+						} else {
+							E("ok_button1").value = "关闭";
+						}
+					} else {
+						count_down_close1();
 					}
 					return true;
 				}
@@ -2226,8 +2236,9 @@ function refresh_acl_html(db_acl) {
         }
         code += '</table>';
         code += '</div>'
-        $(".acl_lists").remove();
-        $('#merlinclash_acl_table').after(code);
+        $('#merlinclash_acl_table').html(code);
+        mcResizeColumns(E("merlinclash_cusrule_table"), "rules",
+            ["24%", "44%", "24%", "8%"], [96, 95, 98, 0]);
 	}
 function getACLConfigs(db_acl) {
     var dict = {};
@@ -2473,7 +2484,7 @@ function getACLConfigs(db_acl) {
 		// ip addr merlinclash_nokpacl_ip 主机IP地址
 		code += '<td width="20%">'
 		code += '<input type="text" maxlength="18" class="input_15_table" id="merlinclash_nokpacl_ip" align="left" style="float:left;width:110px;margin-left:0px;text-align:center" autocomplete="off" onClick="hidenokpClients_Block();" autocorrect="off" autocapitalize="off">'
-		code += '<img id="pull_arrow" height="14px;" src="images/arrow-down.gif" align="right" onclick="pullnokpLANIPList(this);" title="<#select_IP#>">'
+		code += '<img id="pull_arrow" width="14" height="14" src="images/arrow-down.gif" align="right" onclick="pullnokpLANIPList(this);" title="<#select_IP#>">'
 		code += '<div id="nokpClientList_Block" class="clientlist_dropdown" style="margin-left:2px;margin-top:25px;"></div>'
 		code += '</td>'
 		// name merlinclash_nokpacl_mac 主机MAC地址
@@ -2574,8 +2585,9 @@ function getACLConfigs(db_acl) {
 		code += '</tr>';
 		code += '</table>';
 
-		$(".nokpacl_lists").remove();
-		$('#merlinclash_nokpacl_table').after(code);
+		$('#merlinclash_nokpacl_table').html(code);
+		mcResizeColumns(E("merlinclash_nokpacl_table"), "access",
+			["20%", "20%", "22%", "15%", "15%", "8%"], [115, 90, 80, 90, 72, 0]);
 
 		showDropdownClientList('setnokpClientIP', 'ip>mac>name', 'all', 'nokpClientList_Block', 'pull_arrow', 'online');
 	}
@@ -2629,6 +2641,7 @@ function getACLConfigs(db_acl) {
 	<dialog class="mcDialog" id="mcSourceDialog" aria-labelledby="mcSourceTitle" oncancel="event.preventDefault(); MCEditor.close()">
 		<h2 id="mcSourceTitle"></h2>
 		<div class="mcBody">
+			<label id="mcSectionBar" hidden>编辑范围　<select id="mcSection" class="input_option" aria-label="编辑范围"></select></label>
 			<p id="mcNodeHint" hidden>按 YAML 格式填写节点，可用 groups 指定要加入的已有策略组</p>
 			<textarea id="mcSourceEditor" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="YAML 内容" hidden></textarea>
 			<label id="mcRulesOption" hidden><input id="mcUseRules" type="checkbox"> 在本地规则前加入插件自定义规则</label>
@@ -2663,7 +2676,7 @@ function getACLConfigs(db_acl) {
 			<div id="mcResources" hidden></div>
 			<div id="mcChecks" hidden></div>
 			<textarea wrap="off" id="proc_status" readonly aria-label="网络诊断结果" spellcheck="false"></textarea>
-			<p class="mcCaption">报告包含局域网地址、路由和防火墙信息，分享前请检查内容</p>
+			<p class="mcCaption">原始报告含网络地址，分享时建议使用脱敏诊断包并核对内容</p>
 		</div>
 		<div class="mcActionsBar">
 			<input class="button_gen" type="button" data-mc-close onclick="close_proc_status()" value="关闭">
@@ -2671,6 +2684,7 @@ function getACLConfigs(db_acl) {
 			<input class="button_gen" type="button" onclick="get_proc_status()" value="刷新诊断">
 			<a id="mcDiagnosticFile" href="/_temp/clash_proc_status.txt" download="MerlinClash-diagnostics.txt" hidden></a>
 			<input class="button_gen" type="button" id="mcDownload" onclick="E('mcDiagnosticFile').click()" value="下载诊断">
+			<input class="button_gen" type="button" id="mcBundle" onclick="MCEditor.diagnostics()" value="脱敏诊断包" title="含脱敏网络报告、启动及内核日志摘要、配置概况">
 			<input class="button_gen mcPrimary" type="button" onclick="MCTraffic.open()" value="实时连接">
 		</div>
 	</dialog>
@@ -2690,9 +2704,17 @@ function getACLConfigs(db_acl) {
 		<div class="mcBody">
 			<div class="mcTools">
 				<label class="mcSearch"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M16 16l5 5"/></svg>
-					<input type="search" id="mcFilter" autofocus placeholder="设备 IP、域名、规则或出口" aria-label="筛选连接" maxlength="64" oninput="MCTraffic.search()">
+					<input type="search" id="mcFilter" autofocus placeholder="设备名称、IP、域名、规则或出口" aria-label="筛选连接" maxlength="64" oninput="MCTraffic.search()">
 				</label>
 				<label id="mcOnlyLabel" title="拒绝、失败，或已上传但建立 30 秒后仍无下载的 TCP 连接"><input id="mcOnlyIssues" type="checkbox" onchange="MCTraffic.search()">仅异常</label>
+				<select id="mcInterval" aria-label="实时连接刷新间隔" title="刷新间隔" onchange="MCTraffic.intervalChanged()">
+					<option value="1">每 1 秒</option>
+					<option value="2">每 2 秒</option>
+					<option value="3" selected>每 3 秒</option>
+					<option value="5">每 5 秒</option>
+					<option value="10">每 10 秒</option>
+					<option value="30">每 30 秒</option>
+				</select>
 				<input class="mcTool" type="button" id="mcPause" onclick="MCTraffic.pause()" value="暂停刷新">
 				<span id="mcTotals"></span>
 			</div>
@@ -2702,7 +2724,6 @@ function getACLConfigs(db_acl) {
 			</div>
 			<div class="mcList">
 				<table aria-label="Mihomo 活动连接">
-					<colgroup><col style="width:34px"><col style="width:17%"><col style="width:6%"><col><col style="width:21%"><col style="width:16%"><col style="width:9%"><col style="width:9%"></colgroup>
 					<thead><tr>
 						<th><input type="checkbox" id="mcSelectAll" aria-label="全选筛选结果" onchange="MCTraffic.selectAll(this.checked)"></th>
 						<th>来源设备</th><th>协议</th><th>访问目标</th><th>出口</th><th>命中规则</th><th>上传</th><th>下载</th>
@@ -3556,6 +3577,13 @@ function getACLConfigs(db_acl) {
 																								<a type="button" class="ks_btn" style="cursor:pointer" onclick="chnroute_update(25)">更新大陆白名单规则</a>
 																								<span id="chnroute_updata_date">上次更新时间：</span>
 																							</div>
+																						</td>
+																					</tr>
+																					<tr>
+																						<th>内核版本</th>
+																						<td colspan="2">
+																							<a class="ks_btn mcPadded" role="button" href="javascript:void(0);" id="mcReleaseCheck" onclick="MCEditor.checkRelease()">检查更新</a>
+																							<span id="mcReleaseStatus" role="status" style="margin-left:8px;color:gold">仅检查正式版，不自动更新</span>
 																						</td>
 																					</tr>
 																					<tr>

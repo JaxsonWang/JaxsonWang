@@ -1,9 +1,146 @@
+// 自定规则和访问控制的表头与数据是两张表，共用同一组列宽
+function mcResizeColumns(container, name, defaults, minimums) {
+    const tables = Array.from(container.querySelectorAll("table"));
+    const headers = Array.from(tables[0].rows[0].cells);
+    const key = "merlinclash.columns." + name;
+    const columns = tables.map(table => {
+        const group = document.createElement("colgroup");
+        for (const width of defaults) {
+            const col = document.createElement("col");
+            col.style.width = width;
+            group.append(col);
+        }
+        table.prepend(group);
+        return Array.from(group.children);
+    });
+
+    function apply(widths) {
+        const width = widths ? widths.reduce((sum, w) => sum + w, 0) + "px" : "100%";
+        tables.forEach((table, i) => {
+            table.style.width = width;
+            columns[i].forEach((col, j) => {
+                col.style.width = widths ? widths[j] + "px" : defaults[j];
+            });
+        });
+    }
+
+    function save(widths) {
+        try {
+            if (widths) localStorage.setItem(key, JSON.stringify(widths));
+            else localStorage.removeItem(key);
+        } catch (_) { /* 禁用存储时仍可拖动 */ }
+    }
+
+    try {
+        const saved = JSON.parse(localStorage.getItem(key));
+        if (Array.isArray(saved) && saved.length === headers.length &&
+            saved.every((w, i) => Number.isFinite(w) && w >= minimums[i] && w <= 2400)) apply(saved);
+    } catch (_) { /* 保留默认布局 */ }
+
+    if (tables.length > 1) {
+        tables[1].onmouseover = ({target}) => {
+            if (target.matches("input[type=text], select")) {
+                if (target.readOnly) return;
+                target.title = target.selectedOptions ? target.selectedOptions[0]?.text || "" : target.value;
+            } else if (target.matches("td") && !target.childElementCount) {
+                target.title = target.textContent;
+            }
+        };
+    }
+
+    const measure = () => headers.map(cell => cell.getBoundingClientRect().width);
+    function resize(start, i, delta) {
+        const widths = start.slice();
+        widths[i] = Math.max(minimums[i], Math.min(2400, start[i] + delta));
+        // 先借用右侧可压缩的空间，保留勾选和操作列，空间不够再横向滚动
+        let growth = widths[i] - start[i];
+        for (let j = i + 1; growth > 0 && j < widths.length; j++) {
+            if (!minimums[j]) continue;
+            const taken = Math.min(growth, Math.max(0, widths[j] - minimums[j]));
+            widths[j] -= taken;
+            growth -= taken;
+        }
+        const minWidth = Math.max(container.clientWidth, name === "traffic" ? 850 : 0);
+        const slack = minWidth - widths.reduce((sum, w) => sum + w, 0);
+        if (slack > 0) widths[minimums[i + 1] ? i + 1 : i - 1] += slack;
+        apply(widths);
+        return widths;
+    }
+
+    headers.forEach((cell, i) => {
+        if (!minimums[i]) return;
+        const handle = document.createElement("span");
+        handle.className = "mcColumnGrip";
+        handle.tabIndex = 0;
+        handle.setAttribute("role", "separator");
+        handle.setAttribute("aria-orientation", "vertical");
+        handle.setAttribute("aria-label", "调整" + cell.textContent.trim() + "列宽");
+        handle.setAttribute("aria-valuemin", minimums[i]);
+        handle.setAttribute("aria-valuemax", 2400);
+        handle.onfocus = () => handle.setAttribute("aria-valuenow", Math.round(cell.getBoundingClientRect().width));
+        handle.title = "拖动或用方向键调整列宽，双击或按 Home 恢复默认布局";
+        const reset = () => {
+            apply(null);
+            save(null);
+            container.scrollLeft = 0;
+            handle.onfocus();
+        };
+        handle.ondblclick = reset;
+        handle.onkeydown = event => {
+            if (event.key === "Home") reset();
+            else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+                save(resize(measure(), i, event.key === "ArrowRight" ? 12 : -12));
+                handle.onfocus();
+            } else return;
+            event.preventDefault();
+        };
+        handle.onpointerdown = event => {
+            if (!event.isPrimary || event.button !== 0) return;
+            event.preventDefault();
+            const start = measure();
+            const origin = event.clientX + container.scrollLeft;
+            let widths;
+            handle.setPointerCapture(event.pointerId);
+            handle.classList.add("mcDragging");
+            handle.onpointermove = move => {
+                if (move.pointerId !== event.pointerId) return;
+                widths = resize(start, i, move.clientX + container.scrollLeft - origin);
+            };
+            handle.onlostpointercapture = () => {
+                handle.onpointermove = handle.onlostpointercapture = null;
+                handle.classList.remove("mcDragging");
+                if (widths) {
+                    save(widths);
+                    handle.onfocus();
+                }
+            };
+        };
+        cell.append(handle);
+    });
+}
+
 // 连接列表只在窗口打开时读取，勾选后暂停刷新，避免换行误操作
 const MCTraffic = (() => {
     const el = id => document.getElementById(id);
     const opened = () => el("mcTraffic").open;
     let timer, generation = 0, paused, busy, active, snapshot = [], visibleRows = [];
     const selected = new Set();
+    const intervalKey = "merlinclash.traffic.interval";
+
+    function scheduleRefresh() {
+        clearTimeout(timer);
+        if (!paused && opened() && !document.hidden) {
+            timer = setTimeout(refresh, Number(el("mcInterval").value) * 1000);
+        }
+    }
+
+    function intervalChanged() {
+        try {
+            localStorage.setItem(intervalKey, el("mcInterval").value);
+        } catch (_) { /* 浏览器禁用存储时，仅在当前页面生效 */ }
+        // 已发出的请求由本轮完成后再调度，避免大列表重复读取
+        if (timer) scheduleRefresh();
+    }
 
     async function rpc(params) {
         const response = await new Promise((resolve, reject) => $.ajax({
@@ -113,11 +250,31 @@ const MCTraffic = (() => {
         selectionChanged();
     }
 
+    // 读取固件已有的在线设备表，不把客户端名称传回控制器
+    function clientNames() {
+        const names = new Map();
+        if (typeof clientList === "undefined" || !Array.isArray(clientList)) return names;
+        for (const mac of clientList) {
+            const device = clientList[mac];
+            if (!device || !device.isOnline) continue;
+            const name = String(device.nickName || device.name || "").trim();
+            if (!name || name === mac) continue;
+            for (const address of [device.ip, ...[].concat(device.ip6 || device.ipv6 || [])]) {
+                if (typeof address !== "string") continue;
+                for (const ip of address.split(/[ ,\n]+/)) {
+                    if (ip && ip !== "offline" && ip !== name) names.set(ip.toLowerCase(), name);
+                }
+            }
+        }
+        return names;
+    }
+
     function row(item) {
         const tr = document.createElement("tr");
         const check = document.createElement("input");
         check.type = "checkbox";
-        check.setAttribute("aria-label", "选择 " + item.Source + " 到 " + (item.Host || item.Dest));
+        const source = item.device ? item.device + " · " + item.Source : item.Source;
+        check.setAttribute("aria-label", "选择 " + source + " 到 " + (item.Host || item.Dest));
         check.onchange = () => {
             if (check.checked) selected.add(item);
             else selected.delete(item);
@@ -128,22 +285,20 @@ const MCTraffic = (() => {
         };
         tr.insertCell().append(check);
         const dest = item.Host && item.Dest.startsWith(":") ? item.Host + item.Dest : item.Host || item.Dest;
-        for (const value of [item.Source, item.Network.toUpperCase(), dest, item.Chain, item.Rule, bytes(item.Up), bytes(item.Down)]) {
+        for (const value of [source, item.Network.toUpperCase(), dest, item.Chain, item.Rule, bytes(item.Up), bytes(item.Down)]) {
             const cell = tr.insertCell();
             cell.textContent = value || "—";
             cell.title = cell.textContent;
         }
         if (item.Host && item.Dest && !item.Dest.startsWith(":")) {
-            const ip = document.createElement("small");
-            ip.textContent = item.Dest;
-            tr.cells[3].append(ip);
             tr.cells[3].title += " · " + item.Dest;
         }
         if (item.Issue) {
             const issue = document.createElement("small");
             issue.className = "mcIssue";
             issue.textContent = item.Issue;
-            tr.cells[4].append(issue);
+            tr.cells[4].prepend(issue);
+            tr.cells[4].title = item.Issue + " · " + tr.cells[4].title;
         }
         return tr;
     }
@@ -152,19 +307,20 @@ const MCTraffic = (() => {
         const query = el("mcFilter").value.trim().toLowerCase();
         const issues = el("mcOnlyIssues").checked;
         visibleRows = snapshot.filter(r => (!issues || r.Issue) &&
-            [r.Source, r.Host, r.Dest, r.Rule, r.Chain, r.Network, r.Issue].join(" ").toLowerCase().includes(query));
+            [r.device, r.Source, r.Host, r.Dest, r.Rule, r.Chain, r.Network, r.Issue].join(" ").toLowerCase().includes(query));
         const list = el("mcConnections").closest(".mcList");
         const top = list.scrollTop;
         el("mcConnections").replaceChildren(...visibleRows.map(row));
         list.scrollTop = top;
         el("mcRange").textContent = "显示 " + visibleRows.length + " / " + snapshot.length + " 条";
         notice(!visibleRows.length ? "暂无匹配的活动连接" : issues ? "疑似无响应指 TCP 已上传，连接满 30 秒仍无下载" :
-            paused ? "已暂停刷新" : "每 3 秒刷新，勾选后暂停");
+            paused ? "已暂停刷新" : "勾选后暂停刷新，悬停可查看完整内容");
         controls();
     }
 
     async function refresh() {
         clearTimeout(timer);
+        timer = null;
         const token = ++generation;
         selected.clear();
         el("mcRoutePicker").hidden = true;
@@ -173,6 +329,12 @@ const MCTraffic = (() => {
             const result = await request("snapshot", {Gzip: typeof DecompressionStream === "function"});
             if (token !== generation || !opened()) return;
             snapshot = result.items || [];
+            const names = clientNames();
+            for (const item of snapshot) {
+                const ip = item.Source.startsWith("[") ? item.Source.slice(1).split("]")[0] :
+                    item.Source.replace(/^(\d+(?:\.\d+){3}):\d+$/, "$1");
+                item.device = names.get(ip.toLowerCase());
+            }
             active = result.active;
             el("mcOverride").hidden = !active;
             el("mcRouteInfo").textContent = active ? "临时出口　" + active.Host + " → " + active.Group : "";
@@ -186,7 +348,7 @@ const MCTraffic = (() => {
                 return span;
             }));
             render();
-            if (!paused && !document.hidden) timer = setTimeout(refresh, 3000);
+            scheduleRefresh();
         } catch (e) {
             if (token !== generation) return;
             paused = true;
@@ -201,9 +363,22 @@ const MCTraffic = (() => {
 
     function open() {
         stop();
+        if (typeof clientList !== "undefined" && !clientList?.length && typeof genClientList === "function") {
+            try { genClientList(); } catch (_) { /* 部分固件未提供客户端列表 */ }
+        }
+        const interval = el("mcInterval");
+        try {
+            const value = localStorage.getItem(intervalKey);
+            if (Array.from(interval.options).some(option => option.value === value)) interval.value = value;
+        } catch (_) { /* 保留当前选择 */ }
         paused = busy = false;
         el("mcTotals").textContent = el("mcRange").textContent = "";
         el("mcTraffic").showModal();
+        const list = el("mcConnections").closest(".mcList");
+        if (!list.querySelector("colgroup")) {
+            mcResizeColumns(list, "traffic", ["34px", "17%", "6%", "", "21%", "16%", "9%", "9%"],
+                [0, 90, 46, 90, 76, 76, 68, 68]);
+        }
         notice("正在读取活动连接…");
         refresh();
     }
@@ -436,5 +611,5 @@ const MCTraffic = (() => {
         if (document.hidden) { clearTimeout(timer); generation++; }
         else refresh();
     });
-    return {summary, report, open, stop, search, selectAll, pause, disconnect, choose, apply, restore, probe};
+    return {summary, report, open, stop, search, selectAll, pause, intervalChanged, disconnect, choose, apply, restore, probe};
 })();

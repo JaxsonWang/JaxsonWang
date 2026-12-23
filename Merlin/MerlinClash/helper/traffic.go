@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -97,8 +99,6 @@ func connectionRow(c mapping) liveRow {
 		row.Host = shortField(row.Host, 120)
 		row.CanRoute = false
 	}
-	row.Rule = shortField(row.Rule, 120)
-	row.Chain = shortField(row.Chain, 160)
 	row.Up, _ = c["upload"].(float64)
 	row.Down, _ = c["download"].(float64)
 	row.Issue = anomaly(c, row)
@@ -292,6 +292,9 @@ func (t *trafficController) executeTraffic(action string, q trafficRequest) (map
 		result["active"] = active
 		items := make([]any, len(rows))
 		for i, r := range rows {
+			// 仅旧版分页接口受单条长度限制，完整快照保留规则和出口原文
+			r.Rule = shortField(r.Rule, 120)
+			r.Chain = shortField(r.Chain, 160)
 			items[i] = r
 		}
 		return livePage(result, items, q.Offset)
@@ -343,6 +346,20 @@ func traffic(args []string) error {
 	t, err := openTraffic(args[0], args[1], args[2])
 	if err != nil {
 		return err
+	}
+	if args[3] == "version" {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		data, err := t.callContext(ctx, "GET", "/version", nil)
+		if err != nil {
+			return err
+		}
+		version := field(data, "version")
+		if data["meta"] != true || version == "" || len(version) > 100 || strings.ContainsAny(version, "\r\n") {
+			return errors.New("未识别内核版本")
+		}
+		fmt.Print("Mihomo " + version)
+		return nil
 	}
 	if args[3] == "health" {
 		cfg, err := t.call("GET", "/configs", nil)

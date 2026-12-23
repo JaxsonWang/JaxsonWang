@@ -258,3 +258,18 @@ test("标题栏关闭复用各自的关闭操作，确认框点叉不会提交",
     dismiss.onclick();
     assert.ok(cancelled);
 });
+
+test("完整启动成功后倒计时一秒，失败保留日志，其他任务仍使用原倒计时", () => {
+    function run(text) {
+        const controls = {mcLogResume: {hidden: true}, ok_button: {style:{}}, ok_button1: {}, log_content3: {}};
+        const timers = [];
+        const ctx = {E: id => controls[id], setTimeout: (_, ms) => timers.push(ms)};
+        vm.runInNewContext(scripts[0], ctx);
+        ctx.intoQueue = request => request.success(text + "\nBBABBBBC");
+        ctx.get_realtime_log();
+        return [controls.ok_button1.value, timers.length];
+    }
+    assert.deepEqual(run("[启动耗时] 网络就绪 1200 ms\n开启MerlinClash成功"), ["自动关闭（1）", 1]);
+    assert.deepEqual(run("[启动耗时] 预检失败"), ["关闭", 0]);
+    assert.deepEqual(run("订阅完成"), ["自动关闭（5）", 1]);
+});

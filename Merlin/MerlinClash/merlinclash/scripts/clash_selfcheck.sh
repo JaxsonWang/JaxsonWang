@@ -51,7 +51,7 @@ mc_selfcheck() {
             echo "[提示] 当前配置未提供可供 dnsmasq 使用的 DNS"
         fi
     fi
-    mode=$merlinclash_ipt_tproxy_type
+    mode=${merlinclash_ipt_tproxy_type:-closed}
     local ipv6_flag=0
     if [ "$merlinclash_ipt_ipv6_sw" = 1 ] && ip addr | grep -qw inet6; then ipv6_flag=1; fi
     mc_forwarding_checks "$mode" "$runtime"
@@ -60,11 +60,67 @@ mc_selfcheck() {
     else
         mc_check "默认设备转发规则（${mode}）" mc_forwarding_ready
     fi
-    if [ "$(sed -n '5p' /tmp/merlinclash.live 2>/dev/null)" = 1 ]; then
-        echo "[提示] 防火墙兼容模式，访问控制变更需重启插件，请核对 DNS 劫持规则"
-    fi
+    mc_firewall_checks "$runtime"
     if [ -n "$(mc_ipsec_subnets)" ]; then
         mc_check "IPsec 入站规则" iptables -t filter -S MC_IPSEC_IN
+    fi
+}
+
+mc_acl_marked() {
+    local table=mangle chain=merlinclash_PREROUTING
+    case "$1" in
+        closed|udp) table=nat; chain=merlinclash ;;
+    esac
+    iptables -t "$table" -S "$chain" 2>/dev/null |
+        grep -Eq "^-A $chain .* --comment \"?merlinclash_acl\"?( |$)"
+}
+
+# 诊断不加载模块、不写规则，分别检查内核匹配器、热更新工具和实际接管路径
+mc_firewall_checks() {
+    local runtime="$1" need6=0 legacy
+    local dnshijacksel="$merlinclash_dns_dnshijack_sw" dfib="$merlinclash_dns_fakeip_server"
+    local mnm="${merlinclash_nokpacl_method:-1}" nokpacl_nu dnsplan=rh
+    nokpacl_nu=$(get_list merlinclash_nokpacl_ip 1 4 | grep -E '^[0-9]+$')
+    if [ "$ipv6_flag" = 1 ] && { [ "$mode" = tcp ] || [ "$mode" = tcpudp ]; }; then need6=1; fi
+
+    if mc_comment_registered iptables; then
+        echo '[通过] IPv4 规则标记（comment）'
+    elif [ -f "/lib/modules/$(uname -r)/kernel/net/netfilter/xt_comment.ko" ]; then
+        echo '[异常] 固件包含 xt_comment，但内核未注册 IPv4 comment'
+    else
+        echo '[异常] 未检测到 IPv4 comment，请检查固件模块支持'
+    fi
+    if [ "$need6" = 1 ]; then mc_check 'IPv6 规则标记（comment）' mc_comment_registered ip6tables; fi
+    legacy=$(sed -n '5p' "$MC_LIVE" 2>/dev/null)
+    if [ "$legacy" = 1 ]; then
+        echo '[提示] 当前为无标记兼容模式，访问控制变更需重启插件'
+    elif [ "$legacy" != 0 ]; then
+        echo '[提示] 缺少运行快照，无法确认设备访问控制热更新状态'
+    elif ! type iptables-restore >/dev/null 2>&1; then
+        echo '[异常] 缺少 iptables-restore，无法热更新访问控制'
+    elif [ "$need6" = 1 ] && ! type ip6tables-restore >/dev/null 2>&1; then
+        echo '[异常] 缺少 ip6tables-restore，无法热更新 IPv6 访问控制'
+    elif ! mc_acl_marked "$mode"; then
+        echo '[异常] 当前设备规则缺少访问控制标记，请重启插件重建规则'
+    else
+        echo '[通过] 访问控制标记、热更新工具及运行快照'
+    fi
+
+    if [ "$dnshijacksel" != 1 ]; then
+        if mc_verify_dns_rules; then
+            echo '[停用] 局域网 DNS 劫持'
+        else
+            echo '[异常] DNS 劫持已关闭，但仍有插件规则或 NAT 表不可读'
+        fi
+    elif [ -z "$runtime" ] || [ -z "$mc_dns_port" ]; then
+        echo '[异常] 已开启 DNS 劫持，但运行配置缺少可用的 DNS 监听'
+    else
+        if [ "$(yq eval '.dns.enhanced-mode' "$runtime" 2>/dev/null)" = fake-ip ]; then dnsplan=fi; fi
+        if mc_verify_dns_rules; then
+            echo '[通过] 局域网 DNS 劫持及设备例外（IPv4 UDP 53）'
+        else
+            echo '[异常] IPv4 NAT PREROUTING 的 DNS 劫持或访客排除规则与设置不符'
+        fi
     fi
 }
 

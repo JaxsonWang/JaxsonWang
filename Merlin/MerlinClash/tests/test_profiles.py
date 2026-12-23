@@ -39,7 +39,10 @@ class Profiles(unittest.TestCase):
             shutil.copytree(PACKAGE / name, self.home / name)
         for file in (PACKAGE / "scripts").glob("*.sh"):
             text = file.read_text().replace("/tmp/", "@TMP@/").replace("/koolshare", str(self.root))
+            text = text.replace("/lib/modules/", str(self.root / "modules") + "/")
+            text = text.replace("/proc/net/ip_tables_matches", str(self.root / "ip_tables_matches"))
             (self.scripts / file.name).write_text(text.replace("@TMP@", str(self.root)))
+        (self.root / "ip_tables_matches").write_text("comment\n")
         (self.home / "bin").mkdir()
         (self.home / "bin/mc-helper").symlink_to(self.helper)
         (self.home / "conf").mkdir()
@@ -152,7 +155,13 @@ iptables-restore() {
     if [ "$DROP_TABLE" = "$table" ] && [ ! -e "$ROOT/dropped" ]; then
         touch "$ROOT/dropped"
     else
-        awk '/^-A / {print} /^-I / {sub(/^-I /,"-A "); sub(/^(-A [^ ]+) [0-9]+ /,"-A " $2 " "); print}' "$ROOT/batch" >> "$ROOT/$table"
+        awk '/^-A / {print}
+            /^-I / {
+                sub(/^-I /,"-A ")
+                if ($3 ~ /^[0-9]+$/) {sub(/^(-A [^ ]+) [0-9]+ /,"-A " $2 " "); print}
+                else inserted[++n]=$0
+            }
+            END {for (i=n;i>0;i--) print inserted[i]}' "$ROOT/batch" >> "$ROOT/$table"
     fi
 }
 if [ "$2" = snapshot ]; then mc_snapshot "$MC_LIVE"; exit $?; fi
@@ -249,6 +258,42 @@ service() {
         self.assertEqual(result[0], "result=apply_failed")
         self.assertEqual((self.root / "merlinclash.live").read_bytes(), before)
         self.assertEqual((self.root / "mangle").read_text(), previous_rules)
+        self.assertIsNone(self.proc.poll())
+
+    def test_hot_dns_round_trip_and_missing_nat_rollback(self):
+        self.smart_fixture("tcpudp")
+        before = (self.root / "merlinclash.live").read_bytes()
+        nat = self.root / "nat"
+        original = nat.read_text()
+        result = self.script("clash_config.sh", "smart", merlinclash_dns_dnshijack_sw="1", DROP_TABLE="nat")
+        self.assertEqual(result[0], "result=apply_failed")
+        self.assertEqual(before, (self.root / "merlinclash.live").read_bytes())
+        self.assertEqual(nat.read_text(), original)
+        self.assertIsNone(self.proc.poll())
+        for enable in ("1", "0", "1"):
+            result = self.script("clash_config.sh", "smart", merlinclash_dns_dnshijack_sw=enable)
+            self.assertEqual(result[0], "result=network_applied")
+            self.assertEqual(nat.read_text().count("merlinclash_owned"), 4 * int(enable))
+            self.assertIn("-A PREROUTING -j FIRMWARE", nat.read_text())
+            self.assertIsNone(self.proc.poll())
+
+    def test_missing_comment_preserves_live_before_start(self):
+        self.smart_fixture("tcpudp")
+        current = self.runtime.read_bytes()
+        live = (self.root / "merlinclash.live").read_bytes()
+        (self.root / "ip_tables_matches").write_text("udp\n")
+        config = self.scripts / "clash_config.sh"
+        config.write_text(config.read_text().replace("# 固件的 init.d 入口", """
+clean_ipset() { touch "$ROOT/mutated"; exit 55; }
+kill_process() { touch "$ROOT/mutated"; exit 55; }
+restart_dnsmasq() { touch "$ROOT/mutated"; exit 55; }
+# 固件的 init.d 入口"""))
+        result = self.script("clash_config.sh", "restart", merlinclash_dns_dnshijack_sw="1")
+        self.assertEqual(result[1], 1)
+        self.assertIn("固件未注册 comment", (self.upload / "merlinclash_log.txt").read_text())
+        self.assertFalse((self.root / "mutated").exists())
+        self.assertEqual(self.runtime.read_bytes(), current)
+        self.assertEqual((self.root / "merlinclash.live").read_bytes(), live)
         self.assertIsNone(self.proc.poll())
 
     def test_smart_combined_rollback(self):
@@ -635,6 +680,113 @@ mc_ipsec_install && mc_ipsec_remove
         for value in ["private-key", "vpn-user", "secret-link", SECRET]:
             self.assertNotIn(value, report)
 
+    def test_one_pass_startup_ports(self):
+        self.source.write_text("""external-controller: 127.0.0.1:9990
+mixed-port: 7890
+routing-mark: 0x200
+listeners:
+  - {type: redir, name: merlinclash-redir, port: 12345}
+tproxy-port: 23458
+base: &d {enable: true, listen: '[::]:1053', enhanced-mode: fake-ip}
+dns: {<<: *d, fake-ip-range6: 'fc00::/18'}
+""")
+        def ports():
+            return subprocess.check_output([self.helper, "ports", self.source], text=True).split()
+
+        self.assertEqual(ports(), ["null", "null", "7890", "12345", "23458", "9990",
+                                   "512", "fi", "[::]:1053", "fc00::/18"])
+        self.source.write_text("external-controller: 127.0.0.1:9991\ndns: {enable: false, listen: ':1053'}\n")
+        self.assertEqual(ports()[-5:], ["9991", "256", "rh", "-", "-"])
+
+    def test_startup_failures_preserve_or_release_network(self):
+        # 使用真实配置组装和 Mihomo 预检，固件操作只写入临时事件记录
+        config = self.scripts / "clash_config.sh"
+        body = r"""
+event() { echo "$1" >> "$ROOT/events"; }
+kill_process() { event kill; }
+flush_nat() { event flush; }
+kill_cron_job() { :; }
+clean_ipset() { :; }
+set_sys() { :; }
+creat_ipset() { :; }
+check_core() { :; }
+write_update_yaml_cron() { :; }
+write_clash_restart_cron_job() { :; }
+start_clash() { clash_process_started=1; event core; }
+restart_dnsmasq() {
+    event dns-$clash_process_started
+    [ "$FAIL_AT" != "dns-$clash_process_started" ]
+}
+iptables() { echo ready; }
+apply_nat_rules() { event firewall; }
+mc_forwarding_ready() { event verify; [ "$FAIL_AT" != firewall ]; }
+mc_core_ready() {
+    ready_count=$((ready_count+1))
+    event check-$ready_count
+    [ "$FAIL_AT" != check-$ready_count ]
+}
+"""
+        config.write_text(config.read_text().replace("# 固件的 init.d 入口", body + "\n# 固件的 init.d 入口"))
+        (self.scripts / "clash_saveacls.sh").write_text("exit 0\n")
+        (self.scripts / "clash_mcp.sh").write_text('echo mcp >> "$ROOT/events"\nexit 1\n')
+        self.source.with_suffix(".local").write_text("local")
+        self.source.write_text(f"external-controller: 127.0.0.1:{self.port}\n" + SOURCE)
+        self.runtime.parent.mkdir(exist_ok=True)
+        events = self.root / "events"
+        for fail_at in ("dns-0", "firewall", "check-1", "dns-1", "check-2", "check-3", "none"):
+            with self.subTest(fail_at=fail_at):
+                self.runtime.write_text("previous")
+                events.write_text("")
+                log = self.upload / "merlinclash_log.txt"
+                log.write_text("")
+                _, rc = self.script("clash_config.sh", "restart", FAIL_AT=fail_at,
+                                    merlinclash_ipt_tproxy_type="tcpudp", merlinclash_mcp_mode="read")
+                trace = events.read_text().splitlines()
+                report = log.read_text()
+                self.assertIn("Mihomo 完整预检", report)
+                if fail_at == "none":
+                    self.assertEqual(rc, 0, report)
+                    self.assertLess(trace.index("verify"), trace.index("dns-1"))
+                    self.assertLess(trace.index("dns-1"), trace.index("mcp"))
+                    self.assertIn("MCP 网关启动失败", report)
+                    self.assertRegex(report, r"网络就绪 \d+ ms，启动总计 \d+ ms")
+                    self.assertIn("开启MerlinClash成功", report)
+                    continue
+                self.assertNotEqual(rc, 0, report)
+                self.assertNotIn("开启MerlinClash成功", report)
+                self.assertEqual(self.runtime.read_text(), "previous")
+                if fail_at == "dns-0":
+                    self.assertNotIn("kill", trace)
+                    self.assertNotIn("flush", trace)
+                else:
+                    self.assertEqual(trace[-3:], ["dns-0", "kill", "flush"])
+                if fail_at in ("firewall", "check-1"):
+                    self.assertNotIn("dns-1", trace)
+
+    def test_all_listeners_belong_to_one_core(self):
+        for pid, socket_id in [("100", "3400"), ("101", "3401")]:
+            proc = self.root / "proc" / pid
+            (proc / "net").mkdir(parents=True)
+            (proc / "fd").mkdir()
+            (proc / "fd/5").symlink_to(f"socket:[{socket_id}]")
+            (proc / "net/tcp").write_text("0: 00000000:2706 00000000:0000 0A 0 0 0 0 0 3400\n")
+            (proc / "net/tcp6").write_text("1: 00000000:1ED4 00000000:0000 0A 0 0 0 0 0 3400\n")
+            (proc / "net/udp").write_text("0: 00000000:1ED4 00000000:0000 07 0 0 0 0 0 3401\n")
+        network = self.scripts / "clash_network.sh"
+        network.write_text(network.read_text().replace("/proc/", str(self.root) + "/proc/"))
+        subprocess.run(["bash", "-c", """
+. "$ROOT/scripts/clash_network.sh"
+pidof() { echo 100 101; }
+ecport=9990
+tproxy_port=7892
+tproxymode=tcpudp
+if mc_core_ready; then exit 1; fi
+ln -s 'socket:[3401]' "$ROOT/proc/100/fd/6"
+mc_core_ready || exit 2
+mc_dns_port=1053
+! mc_core_ready
+"""], env=self.env, check=True)
+
     def test_preflight_failure_preserves_running_profile(self):
         self.start()
         previous = self.runtime.read_bytes()
@@ -694,6 +846,53 @@ apply_mc
         self.assertEqual(self.script(editor,"save","demo","source","abcd",revision,"local")[0],"result=stale")
         self.assertEqual(self.source.read_bytes(),raw)
         self.assertFalse(tmp.exists())
+
+    def test_section_edit_validates_whole_config_and_rejects_stale(self):
+        prefix = b"# preserved\r\nproxies: []\r\n"
+        suffix = "# 其他设置\r\nhosts: {}\r\n".encode()
+        self.source.write_bytes(prefix + b"rules:\r\n  - MATCH,DIRECT\r\n" + suffix)
+        self.source.with_suffix(".local").write_text("local")
+        editor = "clash_editor.sh"
+        revision = self.script(editor, "info", "demo", "source")[0].split("|")[1]
+        index = self.script(editor, "sections", "demo", "source")[0]
+        self.assertIn(f"|rules:{len(prefix)}:", index)
+        upload = self.upload / "mcedit-cafe.txt"
+        args = (editor, "section", "demo", "source", "cafe", revision, "local", "rules")
+        original = self.source.read_bytes()
+        upload.write_bytes(b"rules: []\nport: 12345\n")
+        self.assertEqual(self.script(*args)[0], "result=invalid_section")
+        self.assertEqual(self.source.read_bytes(), original)
+        upload.write_bytes(b"rules: ['MATCH,MissingGroup']\r\n")
+        self.assertNotEqual(self.script(*args)[0], "result=saved")
+        self.assertEqual(self.source.read_bytes(), original)
+        upload.write_bytes(b"rules: ['MATCH,REJECT']")
+        self.assertEqual(self.script(*args)[0], "result=saved")
+        changed = prefix + b"rules: ['MATCH,REJECT']\r\n" + suffix
+        self.assertEqual(self.source.read_bytes(), changed)
+        upload.write_bytes(b"rules: ['MATCH,DIRECT']")
+        self.assertEqual(self.script(*args)[0], "result=stale")
+        self.assertEqual(self.source.read_bytes(), changed)
+        self.assertFalse(upload.exists())
+
+    def test_manual_release_check_only_uses_official_stable(self):
+        with (self.scripts / "base.sh").open("a") as f:
+            f.write("""
+curl() {
+    echo "$*" >> "$ROOT/requests"
+    [ -n "$RELEASE" ] || return 1
+    printf '%s' "$RELEASE"
+}
+""")
+        self.assertFalse((self.root / "requests").exists())
+        for payload in ("", "not json", '{"draft":false,"prerelease":true,"tag_name":"v9.0.0"}'):
+            self.assertEqual(self.script("clash_maintenance.sh", "release", RELEASE=payload)[0], "result=unavailable")
+        reply = self.script("clash_maintenance.sh", "release",
+                            RELEASE='{"draft":false,"prerelease":false,"tag_name":"v1.20.10"}')[0]
+        self.assertRegex(reply, r"^result=version\|\d+\.\d+\.\d+\|1\.20\.10$")
+        for request in (self.root / "requests").read_text().splitlines():
+            self.assertTrue(request.endswith("https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"))
+            self.assertNotIn(SECRET, request)
+        self.assertFalse((self.root / "firewall").exists())
 
     def test_editor_multibyte_chunks(self):
         # 让汉字跨过分片边界，并覆盖原先 12 KB 分片的边界

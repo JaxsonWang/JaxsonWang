@@ -1,4 +1,4 @@
-/* 仅用于诊断和实时连接，不覆盖固件页面及其他弹窗 */
+/* 诊断与实时连接的弹窗样式 */
 #app .mcDialog.mcMonitor {
     --line: #3b5057;
     --muted: #b1c6ce;
@@ -93,7 +93,7 @@
     border-collapse: separate;
     table-layout: fixed;
     width: 100%;
-    min-width: 850px;
+    min-width: max(850px, 100%);
     font: 12px/1.4 Arial, "Microsoft YaHei", sans-serif;
 }
 #app #mcTraffic th, #app #mcTraffic td {
@@ -102,7 +102,9 @@
     border-width: 0 1px 1px 0;
     text-align: left;
     vertical-align: middle;
-    overflow-wrap: anywhere;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     color: white;
     background: #47595f;
     font-size: inherit;
@@ -116,8 +118,14 @@
     background: #2e393d;
     font-weight: 600;
 }
-#app #mcTraffic td small { display: block; font-size: 11px; color: var(--muted); }
-#app #mcTraffic td .mcIssue { color: #ffdb88; }
+#app #mcTraffic td .mcIssue { color: #ffdb88; margin-right: 6px; font-size: 11px; }
+#app #mcTraffic #mcInterval {
+    width: 96px;
+    flex: none;
+    padding: 0 8px;
+    margin: 0;
+    cursor: pointer;
+}
 #app #mcTraffic tr > :is(:first-child, :nth-child(3)) { text-align: center; padding-inline: 2px; }
 #app #mcTraffic tr > :nth-last-child(-n+2) { text-align: right; white-space: nowrap; }
 #app #mcTraffic td:nth-last-child(2) { color: #c3e5ff; }
@@ -175,4 +183,57 @@
 @media (max-width: 560px) {
     #app #mcProbeRows > div { grid-template-columns: auto 1fr; padding: 11px 12px; }
     #app #mcProbeRows > div > div { grid-column: 1 / -1; grid-row: 2; font-size: 13px; }
+}
+
+/* 只给有列标题的数据表添加分隔线，不改变固件设置表单 */
+#app :is(#merlinclash_cusrule_table, #merlinclash_nokpacl_table) {
+    width: 750px;
+    max-width: 100%;
+    overflow-x: auto;
+}
+#app :is(.acl_lists, .nokpacl_lists) {
+    table-layout: fixed;
+    width: 100%;
+    min-width: 100%;
+}
+#app :is(.acl_lists, .nokpacl_lists) th {
+    position: relative;
+}
+#app :is(.acl_lists, .nokpacl_lists) :is(th, td) {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#app :is(.acl_lists, .nokpacl_lists) td > :is(input[type=text], select) {
+    box-sizing: border-box;
+    width: 100% !important;
+    min-width: 0;
+    margin-inline: 0 !important;
+    text-overflow: ellipsis;
+}
+#app #noKPACL_table tr:first-child td:first-child { overflow: visible; }
+#app #noKPACL_table #merlinclash_nokpacl_ip { width: calc(100% - 22px) !important; }
+#app .mcColumnGrip {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    width: 9px;
+    cursor: col-resize;
+    user-select: none;
+    touch-action: none;
+}
+#app .mcColumnGrip::after {
+    content: "";
+    position: absolute;
+    inset: 25% 1px 25% auto;
+    width: 2px;
+    border-radius: 2px;
+    background: #9eb6bf;
+    opacity: .55;
+}
+#app .mcColumnGrip:is(:hover, :focus-visible, .mcDragging)::after {
+    background: #77e4dc;
+    opacity: 1;
+    inset-block: 5%;
 }

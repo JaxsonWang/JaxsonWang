@@ -7,12 +7,10 @@ LOG_FILE=/tmp/upload/merlinclash_log.txt
 
 get(){
 	a=$(echo $(dbus get $1))
-	a=$(echo $(dbus get $1))
 	echo $a
 }
 
 get_list(){
-	b=$(echo $(dbus list $1 | cut -d "=" -f $2 | cut -d "_" -f $3 | sort -n))
 	b=$(echo $(dbus list $1 | cut -d "=" -f $2 | cut -d "_" -f $3 | sort -n))
 	echo $b
 }

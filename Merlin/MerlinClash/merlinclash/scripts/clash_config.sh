@@ -8,6 +8,39 @@ source /koolshare/scripts/clash_base.sh
 alias echo_date='echo 【$(date +%Y年%m月%d日\ %X)】:'
 alias echo_date2='echo 【$(date +%Y年%m月%d日\ %X)】'
 LOG_FILE=/tmp/upload/merlinclash_log.txt
+
+# /proc/uptime 精度为百分之一秒，避免开机校时影响统计
+mc_clock() {
+    local uptime sec frac
+    if [ -r /proc/uptime ] && read -r uptime _ < /proc/uptime; then
+        sec=${uptime%.*}
+        frac=${uptime#*.}
+        mc_now=$(( (sec - mc_epoch) * 1000 + (1${frac} - 100) * 10 ))
+    else
+        mc_now=$(( ($(date +%s) - mc_epoch) * 1000 ))
+    fi
+}
+
+mc_stage() {
+    [ -n "$mc_epoch" ] || return 0
+    mc_clock
+    printf '[启动耗时] %s %d ms，累计 %d ms\n' "$1" "$((mc_now - mc_last))" "$((mc_now - mc_start))" >> "$LOG_FILE"
+    mc_last=$mc_now
+}
+
+mc_epoch=
+case "${2:-${ACTION:-$1}}" in
+    start|restart)
+        if [ -r /proc/uptime ] && read -r mc_epoch _ < /proc/uptime; then
+            mc_epoch=${mc_epoch%.*}
+        else
+            mc_epoch=$(date +%s)
+        fi
+        mc_clock
+        mc_last=$mc_now
+        mc_start=$mc_now ;;
+esac
+
 LINUX_VER=$(uname -r|awk -F"." '{print $1$2}')
 eval "$(dbus export merlinclash_)"
 mkdir -p /tmp/upload
@@ -25,7 +58,7 @@ dnshijacksel=${merlinclash_dns_dnshijack_sw}
 dfib=${merlinclash_dns_fakeip_server}
 cusruleplan=${merlinclash_acl_plan}
 retryTimes=${merlinclash_set_logcheck_val}
-tproxymode=${merlinclash_ipt_tproxy_type}
+tproxymode=${merlinclash_ipt_tproxy_type:-closed}
 cirswitch=${merlinclash_set_chnroute_sw}
 ipv6switch=${merlinclash_ipt_ipv6_sw}
 dnsplan=${merlinclash_dns_type}
@@ -45,13 +78,10 @@ IFIP_DHCPDNS1=$(echo $DHCP_DNS1 | grep -E "([0-9]{1,3}[\.]){3}[0-9]{1,3}|:")
 lan_ipaddr=$(nvram get lan_ipaddr)
 wan_ipaddr=$(nvram get wan0_ipaddr)
 #取公网接口-
-ip_prefix_hex=$(nvram get lan_ipaddr | awk -F "." '{printf ("0x%02x", $1)} {printf ("%02x", $2)} {printf ("%02x", $3)} {printf ("00/0xffffff00\n")}')
+ip_prefix_hex=$(echo "$lan_ipaddr" | awk -F "." '{printf ("0x%02x", $1)} {printf ("%02x", $2)} {printf ("%02x", $3)} {printf ("00/0xffffff00\n")}')
 opvpn_prefix_hex=$(nvram get vpn_server_local | awk -F "." '{printf ("0x%02x", $1)} {printf ("%02x", $2)} {printf ("%02x", $3)} {printf ("00/0xffffff00\n")}')
 pptpvpn_prefix_hex=$(nvram get pptpd_clients | awk -F "." '{printf ("0x%02x", $1)} {printf ("%02x", $2)} {printf ("%02x", $3)} {printf ("00/0xffffff00\n")}')
 ipsec_subnets=$(mc_ipsec_subnets)
-
-mkdir -p /tmp/upload
-
 
 ipv6_mode(){
 	[ -n "$(ip addr | grep -w inet6 | awk '{print $2}')" ] && echo true || echo false
@@ -120,8 +150,9 @@ creat_ipset() {
 		for a in $(ip addr | grep -w inet6 | awk '{print $2}') ; do
 			ipset -! add direct_list6 $a >/dev/null 2>&1
 		done
-		fake_ip_range6=$(yq eval '.dns.fake-ip-range6' "$yamlpath")
-		ipset -! add direct_list6 $fake_ip_range6 nomatch >/dev/null 2>&1
+		if [ "$fake_ip_range6" != "-" ]; then
+			ipset -! add direct_list6 "$fake_ip_range6" nomatch >/dev/null 2>&1
+		fi
 	fi
 	#
 	echo_date "创建clash相关ipset规则集" >> $LOG_FILE
@@ -155,9 +186,6 @@ creat_ipset() {
 			echo "create china_ip_route6 hash:net family inet6" >/koolshare/res/china_ip_route6.ipset
 			awk '!/^$/&&!/^#/{printf("add china_ip_route6 %s'" "'\n",$0)}' /tmp/china_ip_route6.list >>/koolshare/res/china_ip_route6.ipset
 			rm -rf /tmp/china_ip_route6.list 2>/dev/null
-		else
-			ipset -! flush china_ip_route6 2>/dev/null
-			ipset -! restore </koolshare/res/china_ip_route6.ipset 2>/dev/null
 		fi
 		ipset -! flush china_ip_route6 2>/dev/null
 		ipset -! restore </koolshare/res/china_ip_route6.ipset 2>/dev/null
@@ -187,30 +215,20 @@ check_ss(){
 	if [ "${ss_open}" == "1" ]; then
         echo_date "检测到【科学上网】插件运行中，请先关闭该插件，再运行MerlinClash！" >> $LOG_FILE
 		echo_date "...MerlinClash！退出中..." >> $LOG_FILE
-		close_in_five
+		return 1
     else
 	    echo_date "没有检测到冲突插件，准备开启MerlinClash！" >> $LOG_FILE
 	fi
 }
 
 check_core(){
-    #更新内核版本号
-    local ret=$(env -i PATH=${PATH} /koolshare/bin/clash -v 2>/dev/null | head -n 1)
-	local clashTmpV1=$(echo "$ret" | cut -d " " -f2)
-	local clashTmpV2=$(echo "$ret" | cut -d " " -f3)
-	if [ "$clashTmpV1" = "Meta" ]; then
-		merlinclash_binary_ver_tmp="Mihomo $clashTmpV2";
-	else
-		merlinclash_binary_ver_tmp=$clashTmpV1
-	fi
-
-	if [ -n "$merlinclash_binary_ver_tmp" ]; then
-		mcv="$merlinclash_binary_ver_tmp"
-	else
-		mcv="null"
-	fi
-	dbus set merlinclash_binary_ver="$mcv"
-
+    local version
+    # 直接询问已启动的核心，避免为读版本再次加载整个二进制
+    if ! version=$("$MC_HELPER" traffic "$yamlpath" "$lan_ipaddr" "$MC_ACTIVE.traffic" version - 2>/dev/null); then
+        version=$(env -i PATH="$PATH" "$MC_CORE" -v 2>/dev/null |
+            awk 'NR==1 {if ($2=="Meta") print "Mihomo "$3; else print $2}')
+    fi
+    [ -z "$version" ] || [ "$merlinclash_binary_ver" = "$version" ] || dbus set merlinclash_binary_ver="$version"
 }
 
 clear_lan_dns() {
@@ -228,24 +246,24 @@ clear_lan_dns() {
 	fi
 }
 
-#端口取值
+# 一次读取运行副本的全部监听参数，必须在停止现有核心前完成
 get_ports(){
-	httpport=$(yq eval ".port" "$yamlpath" 2>/dev/null)
-	socksport=$(yq eval ".socks-port" "$yamlpath" 2>/dev/null)
-	mixport=$(yq eval ".mixed-port" "$yamlpath" 2>/dev/null)
-	proxy_port=$(yq eval ".redir-port" "$yamlpath" 2>/dev/null)
-	tproxy_port=$(yq eval ".tproxy-port" "$yamlpath" 2>/dev/null)
-	ecport=$(yq eval '.external-controller | split(":") | .[-1]' "$yamlpath" 2>/dev/null)
-    if [ -f "$MC/yaml_bak/$yamlname.local" ]; then
-        if [ "$proxy_port" = null ] || [ "$proxy_port" = 0 ]; then
-            proxy_port=$(yq eval '.listeners[] | select(.name == "merlinclash-redir") | .port' "$yamlpath")
-        fi
-        mcrm=$(yq eval '.routing-mark // 256' "$yamlpath")
-    fi
-    dnsplan=rh
-    [ "$(yq eval '.dns.enhanced-mode' "$yamlpath")" != fake-ip ] || dnsplan=fi
-    mc_dns_endpoint "$yamlpath" || mc_dns_port=
+    local values mark listen
+    values=$("$MC_HELPER" ports "${1:-$yamlpath}") || return 1
+    read -r httpport socksport mixport proxy_port tproxy_port ecport mark dnsplan listen fake_ip_range6 <<EOF
+$values
+EOF
+    [ -n "$fake_ip_range6" ] && [ "$ecport" -gt 0 ] || return 1
+    if [ -f "$MC/yaml_bak/$yamlname.local" ]; then mcrm=$mark; fi
+    mc_dns_listener "$listen" || mc_dns_port=
     [ -n "$mc_dns_port" ] || dnshijacksel=0
+    [ "$merlinclash_ipt_closeproxy_sw" != 1 ] || return 0
+    case "$tproxymode" in
+        closed) [ "$proxy_port" != null ] ;;
+        udp) [ "$proxy_port" != null ] && [ "$tproxy_port" != null ] ;;
+        tcp|tcpudp) [ "$tproxy_port" != null ] ;;
+        *) return 1 ;;
+    esac
 }
 
 ### 启动
@@ -332,14 +350,11 @@ start_clash(){
                 echo_date $error4 >> $LOG_FILE
             fi
             dbus set merlinclash_binary_startime=""
-            close_in_five
-			return
+            mc_abort_startup
 		fi
 		retryTimes=$(($retryTimes - 1))
 		mc_wait_us 300000
 	done
-
-	mc_wait_us 300000
 	echo_date "Clash 进程启动成功！(PID: $(pidof clash))" >> $LOG_FILE
 	a_tmp=$(echo_date2)
 	dbus set merlinclash_binary_startime=$a_tmp
@@ -354,15 +369,19 @@ load_nat() {
 		i=$(($i - 1))
 		if [ "$i" -lt 1 ]; then
 			echo_date "【错误】加载nat规则失败! 注意：路由AP模式下不能使用透明代理" >> $LOG_FILE
-			close_in_five
+			mc_abort_startup
 		fi
 		sleep 1s
 		nat_ready=$(iptables -t nat -L PREROUTING -v -n --line-numbers | grep -v PREROUTING | grep -v destination)
 	done
 	echo_date "加载nat规则!" >> $LOG_FILE
-	sleep 1s
     if ! apply_nat_rules; then
         echo_date "透明代理规则加载失败，停止接管并恢复路由器 DNS" >> "$LOG_FILE"
+        stop_config
+        return 1
+    fi
+    if ! mc_verify_dns_rules; then
+        echo_date "局域网 DNS 或访客网络规则回读不一致，停止接管并恢复路由器 DNS" >> "$LOG_FILE"
         stop_config
         return 1
     fi
@@ -565,31 +584,12 @@ mc_build_acl(){
 					else
 						mc_acl_rule iptables -t nat -A merlinclash -p tcp -j merlinclash_NOR
 					fi
-					if [ "$dnshijacksel" == "1" ]; then
-						mc_acl_rule iptables -t nat -I PREROUTING -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-					fi
-					if [ "$dnsplan" == "fi" ]; then
-						if [ "$mnm" != "2" ]; then
-							mc_acl_rule iptables -t nat -I PREROUTING -m set --match-set macblacklist_dns src -p udp --dport 53 -m comment --comment merlinclash_owned -j DNAT --to ${dfib} >/dev/null 2>&1
-						fi
-						if [ "$mnm" != "3" ]; then
-							mc_acl_rule iptables -t nat -I PREROUTING -m set --match-set ipblacklist_dns src -p udp --dport 53 -m comment --comment merlinclash_owned -j DNAT --to ${dfib} >/dev/null 2>&1
-						fi
-					fi
 					if [ "$tproxymode" == "udp" ]; then
 						mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p udp -j merlinclash
 					fi
 				else  #剩余主机全端口不通过clash，只给通过clash的设备转发dns端口
 					echo_date "剩余主机全端口不通过clash，只给通过Clash的设备转发dns端口" >> $LOG_FILE
 					#iptables写法
-					if [ "$dnshijacksel" == "1" ]; then
-						if [ "$mnm" != "2" ]; then
-							mc_acl_rule iptables -t nat -I PREROUTING -m set --match-set macwhitelist_dns src -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-						fi
-						if [ "$mnm" != "3" ]; then
-							mc_acl_rule iptables -t nat -I PREROUTING -m set --match-set ipwhitelist_dns src -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-						fi
-					fi
 					if [ "$tproxymode" == "udp" ]; then
 						mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p udp -j RETURN #剩余主机udp流量都不转发
 					fi
@@ -606,27 +606,11 @@ mc_build_acl(){
 					else
 						mc_acl_rule iptables -t nat -A merlinclash -p tcp -m multiport --dport $merlinclash_nokpacl_default_port -j merlinclash_NOR
 					fi
-					if [ "$dnshijacksel" == "1" ]; then
-						mc_acl_rule iptables -t nat -I PREROUTING -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-					fi
-					if [ "$dnsplan" == "fi" ]; then
-						if [ "$mnm" != "2" ]; then
-							mc_acl_rule iptables -t nat -I PREROUTING -m set --match-set macblacklist_dns src -p udp --dport 53 -m comment --comment merlinclash_owned -j DNAT --to ${dfib} >/dev/null 2>&1
-						fi
-						if [ "$mnm" != "3" ]; then
-							mc_acl_rule iptables -t nat -I PREROUTING -m set --match-set ipblacklist_dns src -p udp --dport 53 -m comment --comment merlinclash_owned -j DNAT --to ${dfib} >/dev/null 2>&1
-						fi
-					fi
 					if [ "$tproxymode" == "udp" ]; then
 						mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p udp -m multiport --dport $merlinclash_nokpacl_default_port -j merlinclash
 
 					fi
 				fi
-			fi
-			if [ "${merlinclash_ipt_proxyiot_sw}" != "1" ]; then
-				mc_acl_rule iptables -t nat -I PREROUTING -i br1 -m comment --comment merlinclash_owned -j RETURN >/dev/null 2>&1
-				mc_acl_rule iptables -t nat -I PREROUTING -i br2 -m comment --comment merlinclash_owned -j RETURN >/dev/null 2>&1
-				mc_acl_rule iptables -t nat -I PREROUTING -i br5+ -m comment --comment merlinclash_owned -j RETURN >/dev/null 2>&1
 			fi
 		else
 			echo_date "未设置设备绕行，使用默认：全设备转发进Clash" >> $LOG_FILE
@@ -639,14 +623,8 @@ mc_build_acl(){
 				#大陆白判断
 				if [ "$cirswitch" == "1" ]; then
 					mc_acl_rule iptables -t nat -A merlinclash -p tcp -j merlinclash_CHN
-					if [ "$dnshijacksel" == "1" ]; then
-							mc_acl_rule iptables -t nat -I PREROUTING -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-					fi
 				else
 					mc_acl_rule iptables -t nat -A merlinclash -p tcp -j merlinclash_NOR
-					if [ "$dnshijacksel" == "1" ]; then
-						mc_acl_rule iptables -t nat -I PREROUTING -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-					fi
 				fi
 				if [ "$tproxymode" == "udp" ]; then
 						mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p udp -j merlinclash
@@ -658,28 +636,15 @@ mc_build_acl(){
 				#大陆白判断
 				if [ "$cirswitch" == "1" ]; then
 					mc_acl_rule iptables -t nat -A merlinclash -p tcp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash_CHN
-					if [ "$dnshijacksel" == "1" ]; then
-						mc_acl_rule iptables -t nat -I PREROUTING -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-
-					fi
 					if [ "$tproxymode" == "udp" ]; then
 							mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p udp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash
 					fi
 				else
 					mc_acl_rule iptables -t nat -A merlinclash -p tcp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash_NOR
-					if [ "$dnshijacksel" == "1" ]; then
-						mc_acl_rule iptables -t nat -I PREROUTING -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-
-					fi
 					if [ "$tproxymode" == "udp" ]; then
 							mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p udp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash
 					fi
 				fi
-			fi
-			if [ "${merlinclash_ipt_proxyiot_sw}" != "1" ]; then
-				mc_acl_rule iptables -t nat -I PREROUTING -i br1 -m comment --comment merlinclash_owned -j RETURN >/dev/null 2>&1
-				mc_acl_rule iptables -t nat -I PREROUTING -i br2 -m comment --comment merlinclash_owned -j RETURN >/dev/null 2>&1
-				mc_acl_rule iptables -t nat -I PREROUTING -i br5+ -m comment --comment merlinclash_owned -j RETURN >/dev/null 2>&1
 			fi
 		fi
 	fi
@@ -821,14 +786,6 @@ mc_build_acl(){
 				if [ "$merlinclash_nokpacl_default_mode" == "1" ]; then #剩余主机访问全端口通过clash
 					#iptables写法
 					#大陆白判断
-						if [ "$dnshijacksel" == "1" ]; then
-							mc_acl_rule iptables -t nat -I PREROUTING -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-
-							if [ "$dnsplan" == "fi" ]; then
-								mc_acl_rule iptables -t nat -I PREROUTING -m set --match-set macblacklist_dns src -p udp --dport 53 -m comment --comment merlinclash_owned -j DNAT --to ${dfib} >/dev/null 2>&1
-							fi
-
-						fi
 						mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p tcp -j merlinclash
 						if [ "$ipv6_flag" == "1" ]; then
 							mc_acl_rule ip6tables -t mangle -A merlinclash_PREROUTING -p tcp -j merlinclash
@@ -842,14 +799,6 @@ mc_build_acl(){
 				else  #剩余主机全端口不通过clash，只给通过clash的设备转发dns端口
 					echo_date "剩余主机全端口不通过clash，只给通过clash的设备转发dns端口" >> $LOG_FILE
 					#iptables写法
-					if [ "$dnshijacksel" == "1" ]; then
-						if [ "$mnm" != "2" ]; then
-							mc_acl_rule iptables -t nat -I PREROUTING -m set --match-set macwhitelist_dns src -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-						fi
-						if [ "$mnm" != "3" ]; then
-							mc_acl_rule iptables -t nat -I PREROUTING -m set --match-set ipwhitelist_dns src -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-						fi
-					fi
 				fi
 			else
 				[ -z "$merlinclash_nokpacl_default_mode" ] && merlinclash_nokpacl_default_mode="0"
@@ -862,14 +811,6 @@ mc_build_acl(){
 						if [ "$ipv6_flag" == "1" ]; then
 							mc_acl_rule ip6tables -t mangle -A merlinclash_PREROUTING -p tcp -m multiport --dport $merlinclash_nokpacl_default_port -j merlinclash
 						fi
-						if [ "$dnshijacksel" == "1" ]; then
-							mc_acl_rule iptables -t nat -I PREROUTING -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-
-							if [ "$dnsplan" == "fi" ]; then
-								mc_acl_rule iptables -t nat -I PREROUTING -m set --match-set macblacklist_dns src -p udp --dport 53 -m comment --comment merlinclash_owned -j DNAT --to ${dfib} >/dev/null 2>&1
-							fi
-
-						fi
 						if [ "$tproxymode" == "tcpudp" ]; then
 							mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p udp -m multiport --dport $merlinclash_nokpacl_default_port -j merlinclash
 							if [ "$ipv6_flag" == "1" ]; then
@@ -881,10 +822,6 @@ mc_build_acl(){
 						if [ "$ipv6_flag" == "1" ]; then
 							mc_acl_rule ip6tables -t mangle -A merlinclash_PREROUTING -p tcp -m multiport --dport $merlinclash_nokpacl_default_port -j merlinclash
 						fi
-						if [ "$dnshijacksel" == "1" ]; then
-							mc_acl_rule iptables -t nat -I PREROUTING -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-
-						fi
 						if [ "$tproxymode" == "tcpudp" ]; then
 							mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p udp -m multiport --dport $merlinclash_nokpacl_default_port -j merlinclash
 							if [ "$ipv6_flag" == "1" ]; then
@@ -893,11 +830,6 @@ mc_build_acl(){
 						fi
 					fi
 				fi
-			fi
-			if [ "${merlinclash_ipt_proxyiot_sw}" != "1" ]; then
-				mc_acl_rule iptables -t nat -I PREROUTING -i br1 -m comment --comment merlinclash_owned -j RETURN >/dev/null 2>&1
-				mc_acl_rule iptables -t nat -I PREROUTING -i br2 -m comment --comment merlinclash_owned -j RETURN >/dev/null 2>&1
-				mc_acl_rule iptables -t nat -I PREROUTING -i br5+ -m comment --comment merlinclash_owned -j RETURN >/dev/null 2>&1
 			fi
 		else
 			echo_date "未设置设备绕行，采用默认规则：clash全设备通行" >> $LOG_FILE
@@ -908,9 +840,6 @@ mc_build_acl(){
 				echo_date 加载ACl规则：【全部主机】【全部端口】模式为：$(get_mode_name $merlinclash_nokpacl_default_mode) >> $LOG_FILE
 				#iptables写法
 					mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p tcp -j merlinclash
-					if [ "$dnshijacksel" == "1" ]; then
-						mc_acl_rule iptables -t nat -I PREROUTING -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-					fi
 					if [ "$tproxymode" == "tcpudp" ]; then
 						mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p udp -j merlinclash
 						mc_acl_rule iptables -t mangle -I merlinclash_PREROUTING -p udp --dport 53 -j RETURN
@@ -924,47 +853,21 @@ mc_build_acl(){
 					fi
 			else
 				echo_date 加载ACL规则：【全部主机】【$merlinclash_nokpacl_default_port】模式为：$(get_mode_name $merlinclash_nokpacl_default_mode) >> $LOG_FILE
-				#大陆白判断
-				if [ "$cirswitch" == "1" ]; then
-					mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p tcp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash
+				mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p tcp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash
+				if [ "$ipv6_flag" == "1" ]; then
+					mc_acl_rule ip6tables -t mangle -A merlinclash_PREROUTING -p tcp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash
+				fi
+				if [ "$tproxymode" == "tcpudp" ]; then
+					mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p udp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash
 					if [ "$ipv6_flag" == "1" ]; then
-						mc_acl_rule ip6tables -t mangle -A merlinclash_PREROUTING -p tcp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash
-					fi
-					if [ "$dnshijacksel" == "1" ]; then
-						mc_acl_rule iptables -t nat -I PREROUTING -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-					fi
-					if [ "$tproxymode" == "tcpudp" ]; then
-						mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p udp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash
-						if [ "$ipv6_flag" == "1" ]; then
-							mc_acl_rule ip6tables -t mangle -A merlinclash_PREROUTING -p udp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash
-						fi
-					fi
-				else
-					mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p tcp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash
-					if [ "$ipv6_flag" == "1" ]; then
-						mc_acl_rule ip6tables -t mangle -A merlinclash_PREROUTING -p tcp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash
-					fi
-					if [ "$dnshijacksel" == "1" ]; then
-						mc_acl_rule iptables -t nat -I PREROUTING -p udp --dport 53 -m comment --comment merlinclash_owned -j REDIRECT --to-port 53 >/dev/null 2>&1
-					fi
-					if [ "$tproxymode" == "tcpudp" ]; then
-						mc_acl_rule iptables -t mangle -A merlinclash_PREROUTING -p udp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash
-						if [ "$ipv6_flag" == "1" ]; then
-							mc_acl_rule ip6tables -t mangle -A merlinclash_PREROUTING -p udp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash
-						fi
+						mc_acl_rule ip6tables -t mangle -A merlinclash_PREROUTING -p udp -m multiport --dport $merlinclash_nokpacl_default_port  -j merlinclash
 					fi
 				fi
-
-			fi
-			if [ "${merlinclash_ipt_proxyiot_sw}" != "1" ]; then
-				mc_acl_rule iptables -t nat -I PREROUTING -i br1 -m comment --comment merlinclash_owned -j RETURN >/dev/null 2>&1
-				mc_acl_rule iptables -t nat -I PREROUTING -i br2 -m comment --comment merlinclash_owned -j RETURN >/dev/null 2>&1
-				mc_acl_rule iptables -t nat -I PREROUTING -i br5+ -m comment --comment merlinclash_owned -j RETURN >/dev/null 2>&1
 			fi
 		fi
 	fi
 
-	[ "$mc_acl_error" != 1 ]
+    [ "$mc_acl_error" != 1 ] && mc_install_dns_rules
 }
 
 apply_nat_rules() {
@@ -1008,7 +911,7 @@ apply_nat_rules() {
 			# udp
 			load_tproxy
 			# 设置策略路由
-			mc_route -4 0x2333 || close_in_five
+			mc_route -4 0x2333 || mc_abort_startup
 			#同步路由家长电脑控制
 			iptables -t filter -S PControls | sed 's/PControls/merlinclash_parent/g' | while read -r line; do iptables -t mangle $line; done
 			iptables -t filter -S FORWARD|grep PControls|sed 's/-A FORWARD/-I PREROUTING/g;s/PControls/merlinclash_parent/g'|while read -r line; do iptables -t mangle $line; done
@@ -1052,7 +955,7 @@ apply_nat_rules() {
 			echo_date "【检测到UDP转发关闭，进行下一步】" >> $LOG_FILE
 		fi
 
-		lan_bypass
+		lan_bypass || return 1
 
 		iptables -t nat -A OUTPUT -p tcp -m mark --mark "$ip_prefix_hex" -j merlinclash_EXT
 		iptables -t nat -A OUTPUT -p tcp -m mark --mark "$opvpn_prefix_hex" -j merlinclash_EXT #OPENVPN回城兼容
@@ -1093,7 +996,7 @@ apply_nat_rules() {
 
 		# ipv4设置策略路由
 		load_tproxy
-		mc_route -4 0x2333 || close_in_five
+		mc_route -4 0x2333 || mc_abort_startup
 
 		#同步路由家长电脑控制
 		iptables -t filter -S PControls | sed 's/PControls/merlinclash_parent/g' | while read -r line; do iptables -t mangle $line; done
@@ -1143,7 +1046,7 @@ apply_nat_rules() {
 		fi
 
 		if [ "$ipv6_flag" == "0" ]; then
-			lan_bypass
+			lan_bypass || return 1
 			iptables -t mangle -A PREROUTING -p tcp -j merlinclash_divert
 			iptables -t mangle -A PREROUTING -p udp -j merlinclash_divert
 			iptables -t mangle -A PREROUTING -p tcp -j merlinclash_PREROUTING
@@ -1153,7 +1056,7 @@ apply_nat_rules() {
 	    # ipv6设置策略路由
 		if [ "$ipv6_flag" == "1" ]; then
 
-			mc_route -6 0x2333 || close_in_five
+			mc_route -6 0x2333 || mc_abort_startup
 
 			#同步路由家长电脑控制
 			ip6tables -t filter -S PControls | sed 's/PControls/merlinclash_parent/g' | while read -r line; do ip6tables -t mangle $line; done
@@ -1203,7 +1106,7 @@ apply_nat_rules() {
 				ip6tables -t mangle -A merlinclash_PREROUTING -p tcp -m set --match-set china_ip_route6 dst -j RETURN
 			fi
 
-			lan_bypass
+			lan_bypass || return 1
 			iptables -t mangle -A PREROUTING -p tcp -j merlinclash_divert
 			iptables -t mangle -A PREROUTING -p udp -j merlinclash_divert
 			ip6tables -t mangle -A PREROUTING -p tcp -j merlinclash_divert
@@ -1216,7 +1119,7 @@ apply_nat_rules() {
 		fi
 
 		if [ "$dnsgoclash" == "1" ]; then
-			mc_route -4 0x1111 || close_in_five
+			mc_route -4 0x1111 || mc_abort_startup
 			iptables -t nat -N merlinclash_OUTPUT
 			iptables -t nat -A merlinclash_OUTPUT -p tcp -m set --match-set direct_list dst -j RETURN
             iptables -t nat -A merlinclash_OUTPUT -m mark --mark $mcrm -j RETURN
@@ -1246,7 +1149,7 @@ apply_nat_rules() {
 			iptables -t mangle -D merlinclash_divert -j CONNMARK --restore-mark
 			iptables -t mangle -I merlinclash_divert -j CONNMARK --restore-mark
 			if [ "$ipv6_flag" == "1" ]; then
-				mc_route -6 0x1111 || close_in_five
+				mc_route -6 0x1111 || mc_abort_startup
 				wan_ip6addr=$(ip -6 addr show dev ppp0 | sed -n '/inet/{s!.*inet6* !!;s!/.*!!p}' | sed 's/peer.*//' | grep -v '^fe80')
 				ip6tables -t mangle -N merlinclash_OUTPUT
 				ip6tables -t mangle -A merlinclash_OUTPUT ! -s $wan_ip6addr -j RETURN
@@ -1284,7 +1187,7 @@ apply_nat_rules() {
 
 		# 设置策略路由
 		load_tproxy
-		mc_route -4 0x2333 || close_in_five
+		mc_route -4 0x2333 || mc_abort_startup
 
 		#同步路由家长电脑控制
 		iptables -t filter -S PControls | sed 's/PControls/merlinclash_parent/g' | while read -r line; do iptables -t mangle $line; done
@@ -1328,7 +1231,7 @@ apply_nat_rules() {
 		fi
 
 		if [ "$ipv6_flag" == "0" ]; then
-			lan_bypass
+			lan_bypass || return 1
 			iptables -t mangle -A PREROUTING -p tcp -j merlinclash_divert
 			iptables -t mangle -A PREROUTING -p tcp -j merlinclash_PREROUTING
 
@@ -1336,7 +1239,7 @@ apply_nat_rules() {
 		# ipv6设置策略路由
 		if [ "$ipv6_flag" == "1" ]; then
 
-			mc_route -6 0x2333 || close_in_five
+			mc_route -6 0x2333 || mc_abort_startup
 
 			#同步路由家长电脑控制
 			ip6tables -t filter -S PControls | sed 's/PControls/merlinclash_parent/g' | while read -r line; do ip6tables -t mangle $line; done
@@ -1378,7 +1281,7 @@ apply_nat_rules() {
 				ip6tables -t mangle -A merlinclash_PREROUTING -p tcp -m set --match-set china_ip_route6 dst -j RETURN
 			fi
 
-			lan_bypass
+			lan_bypass || return 1
 
 			iptables -t mangle -A PREROUTING -p tcp -j merlinclash_divert
 			ip6tables -t mangle -A PREROUTING -p tcp -j merlinclash_divert
@@ -1389,7 +1292,7 @@ apply_nat_rules() {
 
 
 		if [ "$dnsgoclash" == "1" ]; then
-			mc_route -4 0x1111 || close_in_five
+			mc_route -4 0x1111 || mc_abort_startup
 			iptables -t nat -N merlinclash_OUTPUT
 			iptables -t nat -A merlinclash_OUTPUT -p tcp -m set --match-set direct_list dst -j RETURN
             iptables -t nat -A merlinclash_OUTPUT -m mark --mark $mcrm -j RETURN
@@ -1416,7 +1319,7 @@ apply_nat_rules() {
 			iptables -t mangle -D merlinclash_divert -j CONNMARK --restore-mark
 			iptables -t mangle -I merlinclash_divert -j CONNMARK --restore-mark
 			if [ "$ipv6_flag" == "1" ]; then
-				mc_route -6 0x1111 || close_in_five
+				mc_route -6 0x1111 || mc_abort_startup
 				wan_ip6addr=$(ip -6 addr show dev ppp0 | sed -n '/inet/{s!.*inet6* !!;s!/.*!!p}' | sed 's/peer.*//' | grep -v '^fe80')
 				ip6tables -t mangle -N merlinclash_OUTPUT
 				ip6tables -t mangle -A merlinclash_OUTPUT ! -s $wan_ip6addr -j RETURN
@@ -1451,18 +1354,17 @@ apply_nat_rules() {
 	#路由IPV6开启，但是不开启tproxy代理，仅开启ipv6劫持解析，需要内核4.1以上
 	if [ "${LINUX_VER}" -ge "41" ] && [ "$ipv6switch" == "0" ] && [ $(ipv6_mode) == "true" ]; then
 		echo_date "检测到路由IPv6开启，但未开启Tproxy代理，仅开启IPv6劫持解析" >> $LOG_FILE
-		mc_route -6 0x2333 || close_in_five
+		mc_route -6 0x2333 || mc_abort_startup
 	fi
 	if [ "${LINUX_VER}" -lt "41" ] && [ $(ipv6_mode) == "true" ]; then
 		echo_date "检测到路由IPv6开启，但未开启Tproxy代理，仅开启IPv6劫持解析" >> $LOG_FILE
-		mc_route -6 0x2333 || close_in_five
+		mc_route -6 0x2333 || mc_abort_startup
 	fi
-	mc_acl_ipv6_dns
+    mc_acl_ipv6_dns || return 1
 	if ! mc_ipsec_install; then
         mc_ipsec_remove
         echo_date "IPsec 规则未启用，请检查固件的 policy 模块和详细状态" >> "$LOG_FILE"
     fi
-    echo_date "iptable规则创建完成" >> $LOG_FILE
 }
 
 write_update_yaml_cron(){
@@ -1568,7 +1470,9 @@ write_clash_restart_cron_job(){
 
 ### 关闭各种服务
 kill_process() {
-    sh /koolshare/scripts/clash_mcp.sh local stop
+    if [ -f /tmp/merlinclash-mcp.pid ]; then
+        sh /koolshare/scripts/clash_mcp.sh local stop
+    fi
     rm -f "$MC_ACTIVE" "$MC_LIVE"
 	clash_process=$(pidof clash)
 	haveged_process=$(pidof haveged)
@@ -1633,15 +1537,8 @@ flush_nat() {
 	echo_date "清除iptables规则完毕..." >> $LOG_FILE
 }
 
-close_in_five() {
-	echo_date "插件将在5秒后自动关闭！！" >> $LOG_FILE
-	local i=5
-	while [ $i -ge 0 ]; do
-		sleep 1s
-		echo_date $i
-		let i--
-	done
-
+mc_abort_startup() {
+	mc_stage "启动失败，撤销接管"
 	stop_config >/dev/null 2>&1
 
 	echo_date "🔴Magic Catling已关闭！！" >> $LOG_FILE
@@ -1664,54 +1561,109 @@ stop_config(){
 	flush_nat
 }
 
-### 主流程
-apply_mc() {
-	echo_date ======================= Magic Catling ======================= >> $LOG_FILE
-	echo_date ------------------------ 🟠启动准备 ------------------------ >> $LOG_FILE
-	check_ss #兼容检查
-    # 停止现有核心前校验完整配置，配置错误时保留旧进程及转发规则
-    if ! mc_build "$yamlname" "$mc_work/runtime.yaml" 2>"$MC_LOCK/build.log" ||
-       ! mc_test "$mc_work/runtime.yaml" ||
-       ! mc_replace "$yamlpath" "$mc_work/runtime.yaml"; then
-        echo_date "启动前检查失败，未停止原核心，$(mc_message)" >> "$LOG_FILE"
-        if pidof clash >/dev/null && [ -s "$MC_ACTIVE" ]; then
-            dbus set merlinclash_set_yamlsel_start="$(cat "$MC_ACTIVE")"
-        else
-            dbus set merlinclash_enable=0
-        fi
+# 校验失败不触碰当前进程、DNS 和转发规则
+mc_prepare_start() {
+    check_ss || return 1
+    mc_stage "准备环境"
+    mc_build "$yamlname" "$mc_work/runtime.yaml" 2>"$MC_LOCK/build.log" || return 1
+    mc_stage "组装运行配置"
+    mc_test "$mc_work/runtime.yaml" || return 1
+    mc_stage "Mihomo 完整预检"
+    if ! get_ports "$mc_work/runtime.yaml"; then
+        echo_date "无法确认控制器或透明代理端口" >> "$LOG_FILE"
         return 1
     fi
-    dnsplan=$mc_dns_plan
-    if [ ! -f "$MC/yaml_bak/$yamlname.local" ]; then
-        dbus set merlinclash_dns_type="$dnsplan"
-        dbus set merlinclash_dns_coverage_sw="$mc_dns_coverage"
+    mc_prepare_comment || { MC_RESULT=comment_missing; return 1; }
+    mc_replace "$yamlpath" "$mc_work/runtime.yaml" || return 1
+    mc_stage "读取参数并发布运行副本"
+}
+
+mc_keep_previous() {
+    if pidof clash >/dev/null && [ -s "$MC_ACTIVE" ]; then
+        dbus set merlinclash_set_yamlsel_start="$(cat "$MC_ACTIVE")"
+    else
+        dbus set merlinclash_enable=0
     fi
-	clean_ipset	#清除ipset
-	kill_process #关闭进程
-	kill_cron_job #关闭定时任务
-	flush_nat #清除iptables规则
-	restart_dnsmasq #重启dnsmasq
-	echo_date ------------------------ 🟢开始启动 ------------------------ >> $LOG_FILE
-	echo_date ---------------------- 📌设置启动参数 ---------------------- >> $LOG_FILE
-    check_core
+}
+
+### 主流程
+apply_mc() {
+    local gateway_pid= network_ms
+    echo_date ======================= Magic Catling ======================= >> "$LOG_FILE"
+    echo_date ------------------------ 🟠启动准备 ------------------------ >> "$LOG_FILE"
+    if ! mc_prepare_start; then
+        mc_stage "预检失败"
+        echo_date "启动前检查失败，未停止原核心，$(mc_message)" >> "$LOG_FILE"
+        mc_keep_previous
+        return 1
+    fi
+    if [ ! -f "$MC/yaml_bak/$yamlname.local" ]; then
+        [ "$merlinclash_dns_type" = "$dnsplan" ] || dbus set merlinclash_dns_type="$dnsplan"
+        [ "$merlinclash_dns_coverage_sw" = "$mc_dns_coverage" ] || dbus set merlinclash_dns_coverage_sw="$mc_dns_coverage"
+    fi
+    # 先让固件 DNS 脱离核心，再停止原进程
+    clean_ipset
+    if ! restart_dnsmasq; then
+        mc_stage "解除旧 DNS 接管失败"
+        echo_date "未能恢复固件 DNS，已中止切换，未停止原核心" >> "$LOG_FILE"
+        mc_keep_previous
+        return 1
+    fi
+    mc_stage "解除旧 DNS 接管"
+    kill_process
+    flush_nat
+    mc_stage "停止旧核心并清理转发"
+    echo_date ------------------------ 🟢开始启动 ------------------------ >> "$LOG_FILE"
     [ -f "$MC/yaml_bak/$yamlname.local" ] || clear_lan_dns
-    sh /koolshare/scripts/clash_saveacls.sh push push
-	get_ports	#获取端口号
-	echo_date ---------------------- 📌创建ipset规则 --------------------- >> $LOG_FILE
     [ "$merlinclash_ipt_closeproxy_sw" = 1 ] || creat_ipset
-	set_sys	#启动增熵
-	echo_date ---------------------- 📌启动Mihomo内核 --------------------- >> $LOG_FILE
-	start_clash	#启动内核
-    printf '%s\n' "$yamlname" > "$MC_ACTIVE"
-    sh /koolshare/scripts/clash_mcp.sh local sync || echo_date "MCP 网关启动失败，请检查高级设置" >> "$LOG_FILE"
-	[ "${merlinclash_ipt_closeproxy_sw}" != "1" ] && echo_date --------------------- 📌创建iptables规则 -------------------- >> $LOG_FILE
-    if [ "$merlinclash_ipt_closeproxy_sw" != 1 ]; then load_nat || return 1; fi
-    restart_dnsmasq || close_in_five
+    set_sys
+    mc_stage "准备地址集和系统参数"
+    echo_date ---------------------- 📌启动Mihomo内核 --------------------- >> "$LOG_FILE"
+    start_clash
+    mc_stage "内核启动及监听检查"
+    printf '%s\n' "$yamlname" > "$MC_ACTIVE" || mc_abort_startup
+    if [ "$merlinclash_ipt_closeproxy_sw" != 1 ]; then
+        echo_date --------------------- 📌创建iptables规则 -------------------- >> "$LOG_FILE"
+        if ! load_nat; then
+            mc_stage "防火墙加载或验证失败，已停止接管"
+            return 1
+        fi
+        if [ "$dnshijacksel" = 1 ]; then
+            echo_date "局域网 DNS 劫持及设备例外回读通过（IPv4 UDP 53）" >> "$LOG_FILE"
+        fi
+        mc_stage "防火墙加载及回读验证"
+    fi
+    # 在实际交接处再次确认监听，防止进程刚启动就退出
+    mc_core_ready || mc_abort_startup
+    if ! restart_dnsmasq; then
+        echo_date "DNS 切换失败，恢复原有 DNS" >> "$LOG_FILE"
+        mc_abort_startup
+    fi
+    mc_core_ready || mc_abort_startup
+    mc_stage "DNS 切换及就绪复核"
+    network_ms=$((mc_last - mc_start))
     mc_record_live
+    echo_date ----------------------- 📌启动后处理 ------------------------ >> "$LOG_FILE"
+    # 网络就绪后并行同步网关，离开配置锁前收尾，避免与下一次停机或切换竞态
+    case "$merlinclash_mcp_mode" in
+        read|control)
+            sh /koolshare/scripts/clash_mcp.sh local sync </dev/null >>"$LOG_FILE" 2>&1 &
+            gateway_pid=$! ;;
+    esac
+    check_core
+    sh /koolshare/scripts/clash_saveacls.sh push push
+    kill_cron_job
+    write_update_yaml_cron
+    write_clash_restart_cron_job
+    mc_stage "版本、规则及定时任务"
+    if [ -n "$gateway_pid" ]; then
+        wait "$gateway_pid" || echo_date "MCP 网关启动失败，请检查高级设置" >> "$LOG_FILE"
+        mc_stage "等待 MCP 收尾"
+    fi
+    mc_core_ready || mc_abort_startup
     mc_committed=1
-	echo_date ----------------------- 📌启动后处理 ------------------------ >> $LOG_FILE
-	write_update_yaml_cron #定时订阅
-	write_clash_restart_cron_job #定时重启
+    mc_stage "最终监听复核"
+    printf '[启动耗时] 网络就绪 %d ms，启动总计 %d ms\n' "$network_ms" "$((mc_last - mc_start))" >> "$LOG_FILE"
     echo_date "" >> $LOG_FILE
 	echo_date "             ++++++++++++++++++++++++++++++++++++++++" >> $LOG_FILE
     echo_date "                      管理面板：$lan_ipaddr:$ecport      " >> $LOG_FILE
@@ -1728,12 +1680,12 @@ apply_mc() {
 }
 
 apply_nat() {
+    mc_prepare_comment || return 1
 	echo_date --------------------- 🔴清除iptables规则 -------------------- >> $LOG_FILE
 	flush_nat
 	echo_date ---------------------- 📌创建ipset规则 ---------------------- >> $LOG_FILE
 	clean_ipset
     [ "$merlinclash_ipt_closeproxy_sw" = 1 ] || creat_ipset
-	get_ports
 	[ "${merlinclash_ipt_closeproxy_sw}" != "1" ] && echo_date --------------------- 📌创建iptables规则 -------------------- >> $LOG_FILE
     if [ "$merlinclash_ipt_closeproxy_sw" != 1 ]; then load_nat || return 1; fi
 	restart_dnsmasq && mc_record_live
@@ -1792,8 +1744,7 @@ start_nat)
 	logger "[软件中心-NAT重启]: IPTABLES发生变化，Magic Catling NAT重启！"
 	echo_date "[软件中心-NAT重启]: IPTABLES发生变化，Magic Catling NAT重启！" >> $LOG_FILE
 	echo_date "[软件中心-NAT重启]: Magic Catling开关状态为：【${merlinclash_enable}】" >> $LOG_FILE
-	get_ports
-    if [ "$merlinclash_enable" = 1 ] && mc_core_ready; then
+    if [ "$merlinclash_enable" = 1 ] && get_ports && mc_core_ready; then
         clash_process_started=1
 		logger "[软件中心-NAT重启]: Magic Catling 完全启动，开始重写dns配置和iptables"
 		echo_date "[软件中心-NAT重启]: Magic Catling 完全启动，开始重写dns配置和iptables" >> $LOG_FILE

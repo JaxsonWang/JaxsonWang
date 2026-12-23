@@ -156,15 +156,19 @@ mc_acl_rule() {
         if [ "$chain" != PREROUTING ]; then
             set -- -m comment --comment merlinclash_acl "$@"
         fi
-        printf '%s %s %s\n' "$op" "$chain" "$*" >> "$mc_work/$cmd.$table.new" || mc_acl_error=1
+        printf '%s %s %s\n' "$op" "$chain" "$*" >> "$mc_work/$cmd.$table.new" || {
+            mc_acl_error=1
+            return 1
+        }
         return
     fi
 
     # 共享链必须保留归属标记，不能写入停用时无法识别的规则
     if [ "$chain" = PREROUTING ]; then
         if ! "$cmd" -t "$table" "$op" "$chain" "$@" 2>> "$LOG_FILE"; then
-            mc_acl_legacy=1
-            echo_date "共享链规则写入失败：${cmd} ${table} ${chain}，请检查 DNS 劫持和访客网络" >> "$LOG_FILE"
+            mc_acl_error=1
+            echo_date "共享链规则写入失败：$cmd $table $chain $*" >> "$LOG_FILE"
+            return 1
         fi
         return
     fi
@@ -173,6 +177,11 @@ mc_acl_rule() {
     if [ "$mc_acl_legacy" != 1 ]; then
         if "$cmd" -t "$table" "$op" "$chain" -m comment --comment merlinclash_acl "$@" 2>> "$LOG_FILE"; then
             return 0
+        fi
+        if mc_comment_registered "$cmd"; then
+            mc_acl_error=1
+            echo_date "访问控制规则写入失败：$cmd $table $chain" >> "$LOG_FILE"
+            return 1
         fi
         mc_acl_legacy=1
         echo_date "带标记的规则写入失败，改用原版转发规则，设备访问控制变更需重启插件" >> "$LOG_FILE"
@@ -185,18 +194,21 @@ mc_acl_rule() {
 }
 
 mc_acl_ipv6_dns() {
-    [ "$dnsplan" = fi ] && [ -n "$nokpacl_nu" ] && [ "$mnm" != 2 ] || return 0
+    [ "$dnshijacksel" = 1 ] && [ "$dnsplan" = fi ] && [ -n "$nokpacl_nu" ] && [ "$mnm" != 2 ] || return 0
     [ "$(ipv6_mode)" = true ] || return 0
     if [ "$mc_capture" = 1 ]; then
         echo '-I PREROUTING -p udp --dport 53 -m set --match-set lan_mac_blacklist src -m comment --comment merlinclash_owned -j DROP' >> "$mc_work/ip6tables.mangle.new"
     else
-        ip6tables -t mangle -I PREROUTING -p udp --dport 53 -m set --match-set lan_mac_blacklist src -m comment --comment merlinclash_owned -j DROP
+        ip6tables -t mangle -I PREROUTING -p udp --dport 53 -m set --match-set lan_mac_blacklist src -m comment --comment merlinclash_owned -j DROP 2>> "$LOG_FILE" || {
+            echo_date "IPv6 设备 DNS 排除规则写入失败" >> "$LOG_FILE"
+            return 1
+        }
     fi
 }
 
 lan_bypass() {
     local mc_acl_dir=/koolshare/res
-    mc_build_acl || mc_acl_error=1
+    mc_build_acl || { mc_acl_error=1; return 1; }
 }
 
 mc_valid_ports() {
@@ -252,6 +264,17 @@ mc_collect_table() {
     ' "$prefix.list" > "$prefix.del"
 }
 
+# 只统计插件负责的访问控制和共享链入口，不能把固件或 QoS 的规则算进来
+mc_acl_counts() {
+    awk '
+        ($1=="-I" || $1=="-A") && ($2=="merlinclash" || $2=="merlinclash_PREROUTING") &&
+            / --comment "?merlinclash_acl"?( |$)/ {acl++}
+        ($1=="-I" || $1=="-A") && $2=="PREROUTING" &&
+            / --comment "?merlinclash_owned"?( |$)/ {shared++}
+        END {print acl+0,shared+0}
+    '
+}
+
 mc_submit_table() {
     local item="$1" cmd="${1%.*}" table="${1#*.}" prefix="$mc_work/$1"
     [ -s "$prefix.del" ] || [ -s "$prefix.new" ] || return 0
@@ -261,8 +284,18 @@ mc_submit_table() {
         if [ -f "$prefix.new" ]; then cat "$prefix.new" || return 1; fi
         echo COMMIT
     } > "$prefix.apply" || return 1
-    "$cmd-restore" -n < "$prefix.apply" || return 1
+    "$cmd-restore" -n < "$prefix.apply" 2>> "$LOG_FILE" || {
+        echo_date "$item 热更新失败，撤销本次修改" >> "$LOG_FILE"
+        return 1
+    }
     mc_applied_tables="$item $mc_applied_tables"
+    # 先登记回滚，再核对提交结果，默认直连时同样要防止设备规则丢失
+    [ "$table" != filter ] || return 0
+    "$cmd" -t "$table" -S > "$prefix.after" || return 1
+    if [ "$(mc_acl_counts < "${prefix}.after")" != "$(mc_acl_counts < "${prefix}.new")" ]; then
+        echo_date "$item 访问控制或共享链规则数量不符，撤销本次热更新" >> "$LOG_FILE"
+        return 1
+    fi
 }
 
 mc_restore_table() {
@@ -274,7 +307,7 @@ mc_restore_table() {
         cat "$prefix.del" "$prefix.original" || return 1
         echo COMMIT
     } > "$prefix.rollback" || return 1
-    "$cmd-restore" -n < "$prefix.rollback"
+    "$cmd-restore" -n < "$prefix.rollback" 2>> "$LOG_FILE"
 }
 
 # 复用启动时的 IPsec 地址池与策略匹配，生成新规则时不访问内核
@@ -291,6 +324,10 @@ mc_stage_vpn() (
 mc_stage_acl() {
     local mc_acl_dir="$mc_work/acl" mc_capture=1 item
     mc_validate_acl || { MC_RESULT=invalid_acl; return 1; }
+    if ! mc_prepare_comment || [ "$mc_acl_legacy" = 1 ]; then
+        MC_RESULT=restart
+        return 1
+    fi
     mc_tables=iptables.nat
     [ "$tproxymode" = closed ] || mc_tables="$mc_tables iptables.mangle"
     if [ "$(ipv6_mode)" = true ]; then
@@ -304,6 +341,7 @@ mc_stage_acl() {
     fi
     for item in $mc_tables; do
         type "${item%.*}-restore" >/dev/null 2>&1 || { MC_RESULT=restart; return 1; }
+        : > "$mc_work/$item.new" || return 1
         : > "$mc_work/$item.undo" || return 1
         mc_collect_table "$item" || return 1
     done
@@ -336,7 +374,7 @@ mc_smart_apply() {
     fi
     mc_previous_dns=$(sed -n '2p' "$MC_LIVE")
     previous=$(sed -n '3,$p' "$MC_LIVE")
-    get_ports
+    get_ports || { MC_RESULT=restart; return 1; }
     mc_core_ready || { MC_RESULT=restart; return 1; }
     if [ -z "$mc_dns_port" ] && { [ "$mc_previous_dns" != "${dnsinclash:-0}" ] ||
         [ "$(sed -n '3p' "$MC_LIVE")" != "$(sed -n '3p' "$next")" ]; }; then
@@ -365,7 +403,13 @@ mc_smart_apply() {
     MC_RESULT=apply_failed
     mc_swap_sets || return 1
     for item in $mc_tables; do mc_submit_table "$item" || return 1; done
-    if [ -n "$mc_tables" ]; then mc_forwarding_ready || return 1; fi
+    if [ -n "$mc_tables" ]; then
+        mc_forwarding_ready || return 1
+        mc_verify_dns_rules || {
+            echo_date "DNS 规则回读不一致，撤销本次热更新" >> "$LOG_FILE"
+            return 1
+        }
+    fi
     if [ "$mc_previous_dns" != "${dnsinclash:-0}" ] && [ -n "$mc_dns_port" ] && [ "$merlinclash_ipt_closeproxy_sw" != 1 ]; then
         mc_dns_changed=1
         mc_router_dns on || return 1

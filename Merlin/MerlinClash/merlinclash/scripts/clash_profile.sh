@@ -9,7 +9,7 @@ MC_ACTIVE=/tmp/merlinclash.active
 . /koolshare/scripts/clash_hot.sh
 
 mc_wait_us() {
-    usleep "$1" 2>/dev/null || sleep 1
+    usleep "$1" 2>/dev/null || "$MC_HELPER" wait-us "$1" 2>/dev/null || sleep 1
 }
 
 mc_name_ok() {
@@ -173,8 +173,7 @@ mc_build() {
     mc_dns_coverage=$dns_coverage_sw
     mode=$(yq eval '.dns.enhanced-mode' "$yamlpath") || return 1
     case "$mode" in
-        redir-host) mc_dns_plan=rh ;;
-        fake-ip) mc_dns_plan="fi" ;;
+        redir-host|fake-ip) ;;
         *) return 1 ;;
     esac
     MC_RESULT=failed
@@ -360,6 +359,7 @@ mc_message() {
         invalid_link) echo '请为每个配置填写一个 HTTP 或 HTTPS 订阅地址' ;;
         download_failed) echo '订阅下载失败，未替换原配置' ;;
         invalid_feed) echo '订阅需要包含节点或节点提供者及原始规则的 Clash YAML，未替换原配置' ;;
+        comment_missing) echo '请检查固件 xt_comment 模块和 DNS 劫持设置' ;;
         dns_invalid) echo 'DNS 模板合并失败，请检查模板的上游、锚点和 enhanced-mode' ;;
         uncertain) echo '恢复未确认，请检查详细状态和运行日志' ;;
         *) echo '配置应用失败，未提交本次更改' ;;

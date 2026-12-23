@@ -30,10 +30,12 @@ const MCEditor = (() => {
         return {revision, size: +size, mode, changes, name, kind};
     }
 
-    async function read(name, kind, progress, active = () => true) {
-        const file = await info(name, kind);
-        const bytes = new Uint8Array(file.size);
-        for (let offset = 0; offset < file.size; offset += chunkSize) {
+    async function read(name, kind, progress, active = () => true, source, part) {
+        const file = source ? {...source} : await info(name, kind);
+        const start = part ? part.start : 0;
+        const end = part ? part.end : file.size;
+        const bytes = new Uint8Array(end - start);
+        for (let offset = start - start % chunkSize; offset < end; offset += chunkSize) {
             if (!active()) return;
             const index = offset / chunkSize;
             const result = await rpc("clash_editor.sh", "read", name, kind, index);
@@ -45,8 +47,9 @@ const MCEditor = (() => {
             }
             const chunk = atob(encoded);
             if (chunk.length !== length) throw Error("文件长度与路由器记录不一致");
-            for (let i = 0; i < length; i++) bytes[offset + i] = chunk.charCodeAt(i);
-            if (progress && active()) progress("正在读取 " + Math.floor((offset + length) * 100 / file.size) + "%");
+            const limit = Math.min(offset + length, end);
+            for (let i = Math.max(start, offset); i < limit; i++) bytes[i - start] = chunk.charCodeAt(i - offset);
+            if (progress && active()) progress("正在读取 " + Math.floor((limit - start) * 100 / bytes.length) + "%");
         }
         if (!active()) return;
         const latest = await info(name, kind);
@@ -58,10 +61,12 @@ const MCEditor = (() => {
     }
 
     const selected = () => el("merlinclash_set_yamlsel_edit").value;
-    async function open(kind) {
-        const name = selected();
+    async function open(kind, section = "", name = selected()) {
         if (!name) return mcMessage("请先选择配置文件");
         const modal = el("mcSourceDialog");
+        const picker = el("mcSection");
+        el("mcSectionBar").hidden = true;
+        saveLabel(section);
         const retry = el("mcSourceRetry");
         const save = el("mcSourceSave");
         const request = {};
@@ -73,11 +78,39 @@ const MCEditor = (() => {
         el("mcRulesOption").hidden = el("mcNodeHint").hidden = true;
         editor().value = "";
         editor().hidden = save.hidden = retry.hidden = true;
-        retry.onclick = () => open(kind);
+        retry.onclick = () => open(kind, section, name);
         notice("正在读取…");
         if (!modal.open) modal.showModal();
         try {
-            const file = await read(name, kind, notice, active);
+            let source, part;
+            if (kind === "source") {
+                source = await info(name, kind);
+                const index = await rpc("clash_editor.sh", "sections", name, kind);
+                if (!active()) return;
+                const parts = new Map();
+                picker.replaceChildren(new Option("完整 YAML", ""));
+                for (const item of index.split("|").slice(1)) {
+                    const [key, start, end] = item.split(":");
+                    if (!/^[a-z-]+$/.test(key) || !(+start >= 0 && +start < +end && +end <= source.size)) continue;
+                    parts.set(key, {start: +start, end: +end});
+                    picker.add(new Option(key, key));
+                }
+                el("mcSectionBar").hidden = !parts.size;
+                picker.value = section;
+                part = parts.get(section);
+                picker.onchange = () => {
+                    const next = picker.value;
+                    const change = () => open(kind, next, name);
+                    if (dirty()) {
+                        picker.value = section;
+                        mcConfirm("切换后会丢失当前未保存的修改", change, null, "切换分区？", "放弃并切换");
+                    } else change();
+                };
+                if (section && !part) throw Error("该分区已变化，请重新打开源文件");
+                modal.classList.remove("mcCompact");
+            }
+            const file = await read(name, kind, notice, active, source, part);
+            if (file) file.section = section;
             if (!active()) return;
             const text = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true}).decode(file.bytes);
             file.crlf = text.includes("\r\n");
@@ -105,6 +138,14 @@ const MCEditor = (() => {
         }
     }
 
+    function saveLabel(section) {
+        el("mcSourceSave").value = section ? "校验并保存分区" : "校验并保存";
+    }
+
+    function dirty() {
+        return current && (editor().value !== current.before || el("mcUseRules").checked !== (current.mode === "rules"));
+    }
+
     function close() {
         if (el("mcSourceClose").disabled) return;
         function discard() {
@@ -112,7 +153,7 @@ const MCEditor = (() => {
             editor().value = "";
             current = null;
         }
-        if (current && (editor().value !== current.before || el("mcUseRules").checked !== (current.mode === "rules"))) {
+        if (dirty()) {
             mcConfirm("关闭后将丢失未保存的修改", discard, null, "放弃修改？", "放弃修改");
         } else {
             discard();
@@ -132,7 +173,7 @@ const MCEditor = (() => {
         const data = new FormData();
         data.append(filename, new Blob([bytes], {type:"text/plain"}), filename);
         const buttons = [el("mcSourceSave"), el("mcSourceClose"), el("mcSourceDialog").querySelector(".mcDismiss"),
-            editor(), el("mcUseRules")];
+            editor(), el("mcUseRules"), el("mcSection")];
         buttons.forEach(b => b.disabled = true);
         notice("正在校验配置…");
         try {
@@ -140,7 +181,9 @@ const MCEditor = (() => {
                 url: "/_upload", type: "POST", data, cache: false, processData: false, contentType: false,
                 success: resolve, error: () => reject(Error("上传失败，编辑内容已保留"))
             }));
-            const result = await rpc("clash_editor.sh","save",file.name,file.kind,id,file.revision,mode);
+            const result = await rpc("clash_editor.sh", file.section ? "section" : "save",
+                file.name, file.kind, id, file.revision, mode, file.section || "");
+            if (result === "invalid_section") return notice("请保留当前顶层键，检查缩进、锚点和合并后的文件大小", true);
             if (!reportConfig({result})) return notice(el("mcApplyResult").textContent, true);
             current = null;
             el("mcSourceDialog").close();
@@ -296,5 +339,61 @@ const MCEditor = (() => {
                 "本地 YAML · " + (file.mode === "rules" ? "已叠加自定义规则" : "使用文件内规则");
         } catch (e) { label.textContent = e.message; }
     }
-    return {open, close, save, download, runtime, mcp, clearToken, toggleToken, copyToken, describe};
+    async function checkRelease() {
+        const button = el("mcReleaseCheck");
+        const label = el("mcReleaseStatus");
+        if (button.getAttribute("aria-disabled") === "true") return;
+        button.setAttribute("aria-disabled", "true");
+        label.textContent = "正在检查正式版…";
+        try {
+            const response = await rpc("clash_maintenance.sh", "release");
+            const match = /^version\|(\d+\.\d+\.\d+)\|(\d+\.\d+\.\d+)$/.exec(response);
+            if (!match) throw Error(response === "unknown" ? "无法识别本地内核版本" : "无法获取 GitHub 正式版，请稍后重试");
+            const [, local, latest] = match;
+            const numbers = latest.split(".").map(Number);
+            const delta = local.split(".").map((v, i) => numbers[i] - Number(v)).find(d => d !== 0) || 0;
+            label.textContent = "当前 v" + local + (delta > 0 ? " · 可更新至 v" + latest :
+                delta === 0 ? " · 已是最新正式版" : " · 官方正式版 v" + latest);
+        } catch (e) {
+            label.textContent = e.message;
+        } finally {
+            button.removeAttribute("aria-disabled");
+        }
+    }
+
+    async function diagnostics() {
+        const button = el("mcBundle");
+        if (button.disabled) return;
+        button.disabled = true;
+        let id;
+        try {
+            button.value = "正在脱敏…";
+            const result = await rpc("clash_maintenance.sh", "bundle");
+            const match = /^bundle\|([a-f0-9]{32})\|(\d+)$/.exec(result);
+            if (!match) throw Error("无法生成诊断包，请先刷新诊断");
+            id = match[1];
+            const size = +match[2];
+            if (!size || size > 4 * 1024 * 1024) throw Error("诊断包大小异常");
+            const bytes = new Uint8Array(size);
+            for (let offset = 0; offset < size; offset += chunkSize) {
+                const data = atob(await rpc("clash_maintenance.sh", "part", id, offset / chunkSize));
+                if (data.length !== Math.min(size - offset, chunkSize)) throw Error("诊断包读取不完整，请重试");
+                for (let i = 0; i < data.length; i++) bytes[offset + i] = data.charCodeAt(i);
+                button.value = "下载 " + Math.floor((offset + data.length) * 100 / size) + "%";
+            }
+            const link = document.createElement("a");
+            link.download = "MerlinClash-diagnostics-" + Date.now() + ".tar.gz";
+            link.href = URL.createObjectURL(new Blob([bytes], {type: "application/gzip"}));
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        } catch (e) {
+            mcMessage(e.message, null, "导出失败");
+        } finally {
+            if (id) rpc("clash_maintenance.sh", "remove", id).catch(() => {});
+            button.value = "脱敏诊断包";
+            button.disabled = false;
+        }
+    }
+
+    return {open, close, save, download, runtime, checkRelease, diagnostics, mcp, clearToken, toggleToken, copyToken, describe};
 })();

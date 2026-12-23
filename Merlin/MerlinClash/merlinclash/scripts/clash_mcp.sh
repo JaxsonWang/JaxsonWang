@@ -35,9 +35,11 @@ start_gateway() {
     MC_WRITE="$write" "$bin" serve "$lan:9998" "$MC/yaml_use/$active.yaml" "$2" \
         </dev/null >"$log" 2>&1 &
     child=$!
-    for i in 1 2 3 4 5; do
-        sleep 1
-        result=$(head -n 1 "$log")
+    i=0
+    while [ "$i" -lt 50 ]; do
+        i=$((i + 1))
+        mc_wait_us 100000
+        IFS= read -r result < "$log" || result=''
         case "$result" in
             ready)
                 if echo "$child" > "$pidfile" && running; then return 0; fi

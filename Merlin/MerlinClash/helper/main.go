@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"time"
 )
 
 // 编码后每段最多 1792 字节，给软件中心的 JSON 响应留出空间
@@ -35,6 +36,21 @@ func readChunk(path, index string) error {
 
 func run(args []string) error {
 	switch {
+	case len(args) == 7 && args[0] == "diagnostics":
+		return bundle(args[1], args[2], args[3], args[4], args[5], args[6])
+	case len(args) == 2 && args[0] == "sections":
+		return sectionIndex(args[1])
+	case len(args) == 5 && args[0] == "merge-section":
+		return replaceSection(args[1], args[2], args[3], args[4])
+	case len(args) == 2 && args[0] == "ports":
+		return startupPorts(args[1])
+	case len(args) == 2 && args[0] == "wait-us":
+		us, err := strconv.Atoi(args[1])
+		if err != nil || us < 1 || us > 1000000 {
+			return errors.New("等待时间无效")
+		}
+		time.Sleep(time.Duration(us) * time.Microsecond)
+		return nil
 	case len(args) == 2 && args[0] == "random":
 		size, err := strconv.Atoi(args[1])
 		if err != nil || (size != 16 && size != 24) {

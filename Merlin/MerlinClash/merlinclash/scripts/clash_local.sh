@@ -20,8 +20,6 @@ mc_render() {
     MC_LAN="$lan_ipaddr" MC_ROUTER="$merlinclash_ipt_proxyrouter_sw" MC_SECRET="$secret" \
         MC_LOCAL="$is_local" MC_MODE="$mode" "$MC_HELPER" render "$src" "$dst" "$prefix.nodes" "$changes" || return 1
     if [ "$is_local" = 1 ]; then
-        mc_dns_plan=rh
-        if [ "$(yq eval '.dns.enhanced-mode' "$dst")" = fake-ip ]; then mc_dns_plan="fi"; fi
         if [ "$(cat "$prefix.local")" = rules ] && [ -s "$rules" ]; then
             mc_add_rules "$dst" "$rules" || return 1
             printf ' · rules' >> "$changes"

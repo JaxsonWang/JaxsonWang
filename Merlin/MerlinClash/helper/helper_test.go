@@ -105,3 +105,16 @@ func TestTrafficBoundaries(t *testing.T) {
 		offset += len(rows)
 	}
 }
+
+func TestConnectionRowPreservesLongColumns(t *testing.T) {
+	payload := strings.Repeat("(DOMAIN-SUFFIX,example.org),", 10)
+	group := strings.Repeat("策略组", 20)
+	row := connectionRow(mapping{
+		"rule":        "AND",
+		"rulePayload": payload,
+		"chains":      []any{"DIRECT", group},
+	})
+	if row.Rule != "AND "+payload || row.Chain != group+" → DIRECT" {
+		t.Fatal("实时连接快照必须保留完整规则和出口，供拖动列宽后查看")
+	}
+}

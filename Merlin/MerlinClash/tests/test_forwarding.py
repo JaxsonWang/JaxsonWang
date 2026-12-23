@@ -44,7 +44,12 @@ mock_fw() {
     case "$reject:$*" in
         comment:*--comment*|all:*) return 1 ;;
     esac
-    echo "-A $chain $*" >> "$file"
+    if [ "$operation" = -I ]; then
+        { echo "-A $chain $*"; cat "$file" 2>/dev/null || :; } > "$file.new"
+        mv "$file.new" "$file"
+    else
+        echo "-A $chain $*" >> "$file"
+    fi
 }
 iptables() { mock_fw v4 "$@"; }
 ip6tables() { mock_fw v6 "$@"; }
@@ -53,7 +58,7 @@ ip6tables() { mock_fw v6 "$@"; }
             code += hot.read_text() + "\n"
         code += (scripts / "clash_network.sh").read_text() + "\n" + functions
         code += '\nlan_bypass\n' + extra
-        result = subprocess.run(["bash", "-c", code.replace("/koolshare/res", folder)],
+        result = subprocess.run(["bash", "-c", code.replace("/koolshare/res", folder).replace("/proc/net/", "./net/").replace("/lib/modules/", "./modules/")],
                                 cwd=folder, text=True, capture_output=True,
                                 env=dict(os.environ, tproxymode=mode, reject=reject,
                                          merlinclash_nokpacl_default_mode=default))
@@ -68,6 +73,11 @@ class Forwarding(unittest.TestCase):
                 with self.subTest(mode=mode, reject=reject):
                     result, files = simulate(SCRIPTS, mode, reject, extra="""
 mc_forwarding_ready || exit 8
+if [ "$reject" = none ]; then
+    mc_verify_dns_rules || exit 9
+else
+    [ "$mc_acl_error" = 1 ] || exit 10
+fi
 mc_snapshot state
 """)
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -142,6 +152,117 @@ mc_forwarding_checks tcpudp fixture
         self.assertIn("[异常] IPv4 udp 转发入口", report)
         self.assertIn("[异常] IPv6 tcp 转发入口", report)
         self.assertIn("[通过] IPv6 udp 转发入口", report)
+
+
+class FirewallCompatibility(unittest.TestCase):
+    def run_case(self, code):
+        with tempfile.TemporaryDirectory() as folder:
+            text = "\n".join((SCRIPTS / f).read_text() for f in
+                             ("clash_network.sh", "clash_hot.sh", "clash_selfcheck.sh"))
+            text = text.replace("/lib/modules/", "./modules/").replace("/sys/module/", "./loaded/")
+            text = text.replace("/proc/net/", "./net/")
+            prelude = r"""
+LOG_FILE=log
+MC_LIVE=live
+uname() { echo 4.1.52; }
+echo_date() { echo "$@"; }
+modprobe() { echo "$*" >> attempts; return 1; }
+insmod() { echo "$*" >> attempts; echo comment >> net/ip_tables_matches; }
+get_list() { echo "$rows"; }
+yq() { echo fake-ip; }
+iptables() {
+    case "$3" in
+        -I)
+            [ "$4" = PREROUTING ] || return 1
+            shift 4
+            { echo "-A PREROUTING $*"; cat nat; } > new && mv new nat ;;
+        -S) cat nat ;;
+        *) return 1 ;;
+    esac
+}
+mkdir -p net modules/4.1.52/kernel/net/netfilter
+echo udp > net/ip_tables_matches
+touch modules/4.1.52/kernel/net/netfilter/xt_comment.ko
+echo '-A PREROUTING -j FIRMWARE' > nat
+printf '1\\n2\\n3\\n4\\n0\\n' > live
+dnshijacksel=1
+merlinclash_dns_dnshijack_sw=1
+mc_dns_port=1053
+merlinclash_nokpacl_default_mode=1
+mnm=1
+dnsplan=fi
+dfib=192.0.2.53
+"""
+            result = subprocess.run(["bash", "-c", text + "\n" + prelude + code], cwd=folder,
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr + (Path(folder) / "nat").read_text())
+            return result.stdout
+
+    def test_module_preflight_and_read_only_diagnostics(self):
+        report = self.run_case("""
+mc_firewall_checks runtime
+test ! -f attempts || exit 1
+mc_prepare_comment || exit 2
+mc_prepare_comment || exit 3
+test "$(wc -l < attempts)" -eq 2 || exit 4
+grep -q 'xt_comment.ko' attempts || exit 5
+mc_install_dns_rules || exit 6
+mc_firewall_checks runtime
+""")
+        self.assertIn("[异常] 固件包含 xt_comment", report)
+        self.assertIn("[异常] IPv4 NAT PREROUTING", report)
+        self.assertIn("[通过] IPv4 规则标记", report)
+        self.assertIn("[通过] 局域网 DNS 劫持", report)
+
+    def test_module_exit_code_alone_cannot_enable_dns(self):
+        self.run_case("""
+insmod() { return 0; }
+if mc_prepare_comment; then exit 1; fi
+grep -q '中止切换' log || exit 2
+merlinclash_ipt_closeproxy_sw=1
+mc_prepare_comment || exit 3
+""")
+
+    def test_dns_order_scope_and_firmware_format(self):
+        self.run_case("""
+for mnm in 1 2 3; do
+    for merlinclash_nokpacl_default_mode in 0 1; do
+        nokpacl_nu=1
+        : > nat
+        mc_install_dns_rules || exit 1
+        sed 's/-p udp /-p udp -m udp /;s/--to-port /--to-ports /;s/--to /--to-destination /;s/merlinclash_owned/"merlinclash_owned"/' nat > new
+        mv new nat
+        mc_verify_dns_rules || exit 2
+        if [ "$merlinclash_nokpacl_default_mode" = 0 ]; then
+            if grep REDIRECT nat | grep -v whitelist_dns; then exit 3; fi
+            grep -q whitelist_dns nat || exit 4
+        else
+            grep -q 'blacklist_dns.*DNAT' nat || exit 5
+        fi
+        if [ "$mnm" = 2 ] && grep -q 'match-set mac' nat; then exit 6; fi
+        if [ "$mnm" = 3 ] && grep -q 'match-set ip' nat; then exit 7; fi
+        grep -v 'br2' nat > new && mv new nat
+        if mc_verify_dns_rules; then exit 8; fi
+    done
+done
+dnshijacksel=0
+if mc_verify_dns_rules; then exit 9; fi
+: > nat
+mc_install_dns_rules && mc_verify_dns_rules || exit 10
+""")
+
+    def test_missing_wrong_or_unowned_redirect_is_not_accepted(self):
+        self.run_case("""
+mc_install_dns_rules || exit 1
+mc_verify_dns_rules || exit 2
+for change in 's/--to-port 53/--to-port 54/' 's/PREROUTING/OUTPUT/' 's/merlinclash_owned/OTHER/' '/REDIRECT/d'; do
+    sed "$change" nat > wrong
+    (iptables() { cat wrong; }; ! mc_verify_dns_rules) || exit 3
+done
+iptables() { return 1; }
+if mc_install_dns_rules; then exit 4; fi
+test "$mc_acl_error" = 1
+""")
 
 
 class ModuleLoading(unittest.TestCase):
