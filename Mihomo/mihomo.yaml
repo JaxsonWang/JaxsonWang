@@ -186,7 +186,7 @@ proxy-groups:
   # 只使用 use 指定的订阅；将 AirProxy3 改为 proxy-providers 中的名称即可
   # 覆盖自动组的 include-all，避免混入其他订阅和本地节点；组名改动时同步更新引用
   - { name: 机场优选, <<: *auto, include-all: false, use: [AirProxy3], icon: 'https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Airport.png' }
-  - { name: 手动选择, type: select, include-all: true, exclude-type: 'direct|reject', exclude-filter: '^HomeWG$', icon: 'https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Static.png' }
+  - { name: 手动选择, type: select, proxies: [全球直连], include-all: true, exclude-type: 'direct|reject', exclude-filter: '^HomeWG$', url: 'https://connectivitycheck.platform.hicloud.com/generate_204', expected-status: 204, icon: 'https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Static.png' }
 
 
 domain_mrs: &domain_mrs { type: http, interval: 86400, proxy: Gits, behavior: domain, format: mrs }
