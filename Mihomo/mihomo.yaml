@@ -231,15 +231,9 @@ rule-providers:
   adrules_ip: { <<: *ip_mrs, url: 'https://raw.githubusercontent.com/peiyingyao/Rule-for-OCD/refs/heads/master/rule/Clash/Advertising/Advertising_OCD_IP.mrs', path: ./rules/adrules_ip.mrs }
   socialmedia_ip: { <<: *ip_mrs, url: 'https://raw.githubusercontent.com/QuixoticHeart/rule-set/ruleset/meta/ipcidr/socialmedia.mrs', path: ./rules/socialmedia_ip.mrs }
   google_ip: { <<: *ip_mrs, url: 'https://raw.githubusercontent.com/QuixoticHeart/rule-set/ruleset/meta/ipcidr/google.mrs', path: ./rules/google_ip.mrs }
-  youtube_ip: { <<: *ip_mrs, url: 'https://raw.githubusercontent.com/QuixoticHeart/rule-set/ruleset/meta/ipcidr/youtube.mrs', path: ./rules/youtube_ip.mrs }
   netflix_ip: { <<: *ip_mrs, url: 'https://raw.githubusercontent.com/QuixoticHeart/rule-set/ruleset/meta/ipcidr/netflix.mrs', path: ./rules/netflix_ip.mrs }
-  spotify_ip: { <<: *ip_mrs, url: 'https://raw.githubusercontent.com/QuixoticHeart/rule-set/ruleset/meta/ipcidr/spotify.mrs', path: ./rules/spotify_ip.mrs }
-  twitch_ip: { <<: *ip_mrs, url: 'https://raw.githubusercontent.com/QuixoticHeart/rule-set/ruleset/meta/ipcidr/twitch.mrs', path: ./rules/twitch_ip.mrs }
-  dmm_ip: { <<: *ip_mrs, url: 'https://raw.githubusercontent.com/QuixoticHeart/rule-set/ruleset/meta/ipcidr/dmm.mrs', path: ./rules/dmm_ip.mrs }
   apple_ip: { <<: *ip_mrs, url: 'https://raw.githubusercontent.com/QuixoticHeart/rule-set/ruleset/meta/ipcidr/apple.mrs', path: ./rules/apple_ip.mrs }
-  games_ip: { <<: *ip_mrs, url: 'https://raw.githubusercontent.com/QuixoticHeart/rule-set/ruleset/meta/ipcidr/games.mrs', path: ./rules/games_ip.mrs }
   # uk_wifi_call_ip: { <<: *ip_mrs, url: 'https://raw.githubusercontent.com/JaxsonWang/JaxsonWang/refs/heads/master/MSR/ipcidr/uk-wifi-call.mrs', path: ./rules/uk_wifi_call_ip.mrs }
-  proxy_ip: { <<: *ip_mrs, url: 'https://raw.githubusercontent.com/QuixoticHeart/rule-set/ruleset/meta/ipcidr/proxy.mrs', path: ./rules/proxy_ip.mrs }
   cn_ip: { <<: *ip_mrs, url: 'https://raw.githubusercontent.com/QuixoticHeart/rule-set/ruleset/meta/ipcidr/cn.mrs', path: ./rules/cn_ip.mrs }
 
 quic: &quic 'AND,((NETWORK,udp),(DST-PORT,443)),代理QUIC'
@@ -297,17 +291,11 @@ rules:
   # - SUB-RULE,(RULE-SET,uk_wifi_call_ip,no-resolve),sub-uk-wifi-call
   - IP-CIDR,192.168.50.0/24,回家模式,no-resolve
   - RULE-SET,private_ip,全球直连,no-resolve
-  - SUB-RULE,(RULE-SET,youtube_ip,no-resolve),sub-media
   - RULE-SET,adrules_ip,广告拦截,no-resolve
   - SUB-RULE,(RULE-SET,socialmedia_ip,no-resolve),sub-socialmedia
-  - SUB-RULE,(RULE-SET,spotify_ip,no-resolve),sub-media
   - SUB-RULE,(RULE-SET,google_ip,no-resolve),sub-google
   - SUB-RULE,(RULE-SET,netflix_ip,no-resolve),sub-media
   - SUB-RULE,(RULE-SET,apple_ip,no-resolve),sub-apple
-  - SUB-RULE,(RULE-SET,games_ip,no-resolve),sub-games
-  - SUB-RULE,(RULE-SET,twitch_ip,no-resolve),sub-media
-  - SUB-RULE,(RULE-SET,dmm_ip,no-resolve),sub-media
-  - SUB-RULE,(RULE-SET,proxy_ip,no-resolve),sub-proxy
 
   # 4. 地域解析兜底
   # 仅在这里解析未命中域名规则的连接，用于中国大陆 IP 直连判断
