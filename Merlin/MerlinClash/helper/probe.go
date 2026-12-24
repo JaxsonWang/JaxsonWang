@@ -405,17 +405,25 @@ func (g gateway) observedPath(ctx context.Context, source, host string) string {
 			return ""
 		case <-time.After(wait):
 		}
-		data, err := g.callContext(ctx, "GET", "/connections", nil)
+		var path string
+		var matched bool
+		_, err := g.readCollection(ctx, "connections", func(d *json.Decoder, _ int) error {
+			var conn connection
+			if err := d.Decode(&conn); err != nil {
+				return err
+			}
+			m := conn.Metadata
+			if !matched && net.JoinHostPort(m.SourceIP, m.SourcePort) == source && strings.EqualFold(m.Host, host) {
+				path = shortField(connectionRow(conn).Chain, 128)
+				matched = true
+			}
+			return nil
+		})
 		if err != nil {
 			return ""
 		}
-		items, _ := data["connections"].([]any)
-		for _, item := range items {
-			conn, _ := item.(mapping)
-			m, _ := conn["metadata"].(mapping)
-			if net.JoinHostPort(field(m, "sourceIP"), field(m, "sourcePort")) == source && strings.EqualFold(field(m, "host"), host) {
-				return shortField(connectionRow(conn).Chain, 128)
-			}
+		if matched {
+			return path
 		}
 	}
 	return ""

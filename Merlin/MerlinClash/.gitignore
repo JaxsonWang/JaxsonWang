@@ -6,4 +6,4 @@
 /helper/*.test
 /coverage.out
 /release/*
-!/release/merlinclash-1.4.17-arm64.tar.gz
+!/release/merlinclash-1.4.18-arm64.tar.gz

@@ -1,13 +1,14 @@
 package main
 
 import (
-	"bytes"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -24,21 +25,15 @@ func (t *trafficController) snapshot(compress bool) (mapping, error) {
 	if err != nil {
 		return nil, err
 	}
-	result["active"], result["items"] = active, rows
-	b, err := json.Marshal(result)
-	if err != nil || len(b) <= 1344 {
-		return result, err
-	}
-	if compress {
-		var tmp bytes.Buffer
-		w, _ := gzip.NewWriterLevel(&tmp, gzip.BestSpeed)
-		if _, err := w.Write(b); err != nil {
-			return nil, err
+	result["active"] = active
+	// 每行仅固定字段就超过 90 字节，大列表无需整份编码来判断能否直接返回
+	if len(rows) <= 1344/90 {
+		result["items"] = rows
+		b, err := json.Marshal(result)
+		if err != nil || len(b) <= 1344 {
+			return result, err
 		}
-		if err := w.Close(); err != nil {
-			return nil, err
-		}
-		b = tmp.Bytes()
+		delete(result, "items")
 	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -50,27 +45,55 @@ func (t *trafficController) snapshot(compress bool) (mapping, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, writeErr := f.Write(b)
-	if err := errors.Join(writeErr, f.Close()); err != nil {
+	var writeErr error
+	if compress {
+		w, _ := gzip.NewWriterLevel(f, gzip.BestSpeed)
+		writeErr = errors.Join(writeSnapshot(w, result, rows), w.Close())
+	} else {
+		writeErr = writeSnapshot(f, result, rows)
+	}
+	info, statErr := f.Stat()
+	if err := errors.Join(writeErr, statErr, f.Close()); err != nil {
 		os.Remove(file)
 		return nil, err
 	}
-	return mapping{"snapshot": key, "parts": (len(b) + 1343) / 1344, "gzip": compress}, nil
+	return mapping{"snapshot": key, "parts": (info.Size() + 1343) / 1344, "gzip": compress}, nil
 }
 
-func anomaly(c mapping, row liveRow) string {
-	if field(c, "error") != "" || strings.EqualFold(field(c, "status"), "failed") {
+// 排序后逐行写入同一份快照，避免同时持有完整 JSON 和压缩副本
+func writeSnapshot(dst io.Writer, meta mapping, rows []liveRow) error {
+	header, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	w := bufio.NewWriter(dst)
+	w.Write(header[:len(header)-1])
+	w.WriteString(`,"items":[`)
+	encoder := json.NewEncoder(w)
+	for i := range rows {
+		if i != 0 {
+			w.WriteByte(',')
+		}
+		if err := encoder.Encode(&rows[i]); err != nil {
+			return err
+		}
+	}
+	w.WriteString("]}")
+	return w.Flush()
+}
+
+func anomaly(c connection, row liveRow) string {
+	if c.Error != "" || strings.EqualFold(c.Status, "failed") {
 		return "连接失败"
 	}
-	chains, _ := c["chains"].([]any)
-	for _, name := range chains {
-		switch strings.ToUpper(fmt.Sprint(name)) {
+	for _, name := range c.Chains {
+		switch strings.ToUpper(name) {
 		case "REJECT", "REJECT-DROP":
 			return "已拒绝"
 		}
 	}
 	if strings.EqualFold(row.Network, "tcp") && row.Up > 0 && row.Down == 0 {
-		start, err := time.Parse(time.RFC3339Nano, field(c, "start"))
+		start, err := time.Parse(time.RFC3339Nano, c.Start)
 		if err == nil && time.Since(start) >= 30*time.Second {
 			return "疑似无响应"
 		}

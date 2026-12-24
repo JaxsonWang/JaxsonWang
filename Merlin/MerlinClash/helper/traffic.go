@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -75,57 +76,137 @@ func shortField(s string, limit int) string {
 	return strings.ToValidUTF8(s[:limit], "") + "…"
 }
 
-func connectionRow(c mapping) liveRow {
-	m, _ := c["metadata"].(mapping)
-	host := strings.ToLower(strings.TrimSuffix(field(m, "host"), "."))
-	row := liveRow{ID: field(c, "id"), Host: host, Source: field(m, "sourceIP"), Network: field(m, "network"), Rule: field(c, "rule")}
+type connectionMetadata struct {
+	Host, Network, SourceIP, SourcePort, DestinationIP, DestinationPort string
+}
+
+type connection struct {
+	ID, Rule, RulePayload, Start, Error, Status string
+	Metadata                                    connectionMetadata
+	Upload, Download                            float64
+	Chains                                      []string
+}
+
+func connectionRow(c connection) liveRow {
+	m := c.Metadata
+	host := strings.ToLower(strings.TrimSuffix(m.Host, "."))
+	row := liveRow{ID: c.ID, Host: host, Source: m.SourceIP, Network: m.Network, Rule: c.Rule, Up: c.Upload, Down: c.Download}
 	row.CanRoute = len(host) <= 253 && exactHost.MatchString(host) && net.ParseIP(host) == nil
-	if port := field(m, "sourcePort"); port != "" {
-		row.Source = net.JoinHostPort(row.Source, port)
+	if m.SourcePort != "" {
+		row.Source = net.JoinHostPort(row.Source, m.SourcePort)
 	}
-	row.Dest = net.JoinHostPort(field(m, "destinationIP"), field(m, "destinationPort"))
-	if payload := field(c, "rulePayload"); payload != "" {
-		row.Rule += " " + payload
+	row.Dest = net.JoinHostPort(m.DestinationIP, m.DestinationPort)
+	if c.RulePayload != "" {
+		row.Rule += " " + c.RulePayload
 	}
-	chains, _ := c["chains"].([]any)
-	for i := len(chains) - 1; i >= 0; i-- {
-		if row.Chain != "" {
-			row.Chain += " → "
+	var chain strings.Builder
+	for i := len(c.Chains) - 1; i >= 0; i-- {
+		if chain.Len() != 0 {
+			chain.WriteString(" → ")
 		}
-		row.Chain += fmt.Sprint(chains[i])
+		chain.WriteString(c.Chains[i])
 	}
+	row.Chain = chain.String()
 	// 单条特别长的规则或代理链不能阻塞整页，截断的域名不允许设为临时出口
 	if len(row.Host) > 253 {
 		row.Host = shortField(row.Host, 120)
 		row.CanRoute = false
 	}
-	row.Up, _ = c["upload"].(float64)
-	row.Down, _ = c["download"].(float64)
 	row.Issue = anomaly(c, row)
 	return row
 }
 
-func (t *trafficController) connections(q trafficRequest) ([]liveRow, mapping, error) {
-	data, err := t.call("GET", "/connections", nil)
+// 逐条读取控制器数组，只保留汇总字段和调用方需要的内容
+// 即使只核对第一条规则，也必须验证后面的 JSON，不能把截断的响应当作成功
+func (g gateway) readCollection(ctx context.Context, name string, visit func(*json.Decoder, int) error) (mapping, error) {
+	resp, err := g.request(ctx, "GET", "/"+name, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, controllerError(resp)
+	}
+	d := json.NewDecoder(io.LimitReader(resp.Body, 8<<20))
+	if token, err := d.Token(); err != nil || token != json.Delim('{') {
+		return nil, errors.New("控制器响应格式无效")
+	}
+	meta := mapping{}
+	total := 0
+	var discard json.RawMessage
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		switch key {
+		case name:
+			token, err := d.Token()
+			if err != nil {
+				return nil, err
+			}
+			if token == nil {
+				continue
+			}
+			if token != json.Delim('[') {
+				return nil, errors.New("控制器列表格式无效")
+			}
+			for d.More() {
+				if visit != nil {
+					err = visit(d, total)
+				} else {
+					err = d.Decode(&discard)
+				}
+				if err != nil {
+					return nil, err
+				}
+				total++
+			}
+			if _, err := d.Token(); err != nil {
+				return nil, err
+			}
+		case "uploadTotal", "downloadTotal", "memory":
+			var value any
+			if err := d.Decode(&value); err != nil {
+				return nil, err
+			}
+			meta[key.(string)] = value
+		default:
+			if err := d.Decode(&discard); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if _, err := d.Token(); err != nil {
+		return nil, err
+	}
+	meta["total"] = total
+	return meta, nil
+}
+
+func (t *trafficController) connections(q trafficRequest) ([]liveRow, mapping, error) {
 	var rows []liveRow
 	filter := strings.ToLower(q.Filter)
-	list, _ := data["connections"].([]any)
-	for _, item := range list {
-		c, _ := item.(mapping)
-		if q.ID != "" && field(c, "id") != q.ID {
-			continue
+	data, err := t.readCollection(context.Background(), "connections", func(d *json.Decoder, _ int) error {
+		var c connection
+		if err := d.Decode(&c); err != nil {
+			return err
+		}
+		if q.ID != "" && c.ID != q.ID {
+			return nil
 		}
 		r := connectionRow(c)
 		if !connectionID.MatchString(r.ID) {
-			continue
+			return nil
 		}
 		if filter != "" && !strings.Contains(strings.ToLower(strings.Join([]string{r.Source, r.Host, r.Dest, r.Rule, r.Chain, r.Network}, " ")), filter) {
-			continue
+			return nil
 		}
 		rows = append(rows, r)
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 	sort.Slice(rows, func(i, j int) bool {
 		if rows[i].Source != rows[j].Source {
@@ -133,7 +214,7 @@ func (t *trafficController) connections(q trafficRequest) ([]liveRow, mapping, e
 		}
 		return rows[i].ID < rows[j].ID
 	})
-	return rows, mapping{"total": len(list), "count": len(rows), "up": data["uploadTotal"], "down": data["downloadTotal"]}, nil
+	return rows, mapping{"total": data["total"], "count": len(rows), "up": data["uploadTotal"], "down": data["downloadTotal"]}, nil
 }
 
 // 与配置编辑器使用相同的响应上限，按编码前字节数分页
@@ -184,16 +265,19 @@ func (t *trafficController) currentRule() (*temporaryRule, error) {
 	if err != nil || json.Unmarshal(b, &saved) != nil {
 		return nil, errors.New("无法读取临时规则")
 	}
-	data, err := t.call("GET", "/rules", nil)
+	var first struct{ Type, Payload, Proxy string }
+	var discard json.RawMessage
+	_, err = t.readCollection(context.Background(), "rules", func(d *json.Decoder, index int) error {
+		if index == 0 {
+			return d.Decode(&first)
+		}
+		return d.Decode(&discard)
+	})
 	if err != nil {
 		return nil, err
 	}
-	rules, _ := data["rules"].([]any)
-	if len(rules) > 0 {
-		r, _ := rules[0].(mapping)
-		if strings.EqualFold(field(r, "type"), "Domain") && field(r, "payload") == saved.Host && field(r, "proxy") == saved.Group {
-			return &saved, nil
-		}
+	if strings.EqualFold(first.Type, "Domain") && first.Payload == saved.Host && first.Proxy == saved.Group {
+		return &saved, nil
 	}
 	return nil, nil
 }
@@ -366,12 +450,11 @@ func traffic(args []string) error {
 		if err != nil {
 			return err
 		}
-		data, err := t.call("GET", "/connections", nil)
+		data, err := t.readCollection(context.Background(), "connections", nil)
 		if err != nil {
 			return err
 		}
-		conns, _ := data["connections"].([]any)
-		fmt.Printf("[通过] 控制器响应正常，模式 %s，活动连接 %d", field(cfg, "mode"), len(conns))
+		fmt.Printf("[通过] 控制器响应正常，模式 %s，活动连接 %d", field(cfg, "mode"), data["total"])
 		if memory, ok := data["memory"].(float64); ok && memory > 0 {
 			fmt.Printf("，核心内存 %.1f MiB", memory/(1<<20))
 		}

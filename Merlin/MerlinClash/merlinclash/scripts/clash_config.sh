@@ -127,6 +127,26 @@ restart_dnsmasq() {
 }
 
 ### ipset处理
+mc_load_china_set() {
+    local name="$1" family="$2" source="$MC/yaml_basic/$3.yaml" cache="/koolshare/res/$1.ipset"
+    if [ ! -s "$cache" ]; then
+        echo_date "创建大陆 IP 绕行集合 $name" >> "$LOG_FILE"
+        # 一次转换，避免在 /tmp 中反复复制整张地址表
+        if ! awk -v name="$name" -v family="$family" '
+            BEGIN { print "create", name, "hash:net family", family, "hashsize 1024 maxelem 65536" }
+            { gsub(/\047/, ""); sub(/^[[:space:]]*-[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+            /^[[:space:]]*(payload:|#|$)/ { next }
+            { print "add", name, $0; count++ }
+            END { if (!count) exit 1 }
+        ' "$source" > "$cache.tmp" || ! mv -f "$cache.tmp" "$cache"; then
+            rm -f "$cache.tmp"
+            return 1
+        fi
+    fi
+    ipset -! flush "$name" 2>/dev/null
+    ipset -! restore < "$cache"
+}
+
 creat_ipset() {
 	#创建直连名单
     mc_try_module xt_set
@@ -161,34 +181,14 @@ creat_ipset() {
 	ipset -! create ipset_proxyarround nethash
 	ipset -! create ipset_proxyarround6 hash:net family inet6
 
-	if [ ! -f "/koolshare/res/china_ip_route.ipset" ]; then
-		echo_date "创建大陆IP绕行ipset规则集" >> $LOG_FILE
-		cp /koolshare/merlinclash/yaml_basic/ChinaIP.yaml /tmp/china_ip_route.list 2>/dev/null
-		sed -i "s/'//g" /tmp/china_ip_route.list 2>/dev/null
-		sed -i "s/^ \{0,\}- //g" /tmp/china_ip_route.list 2>/dev/null
-		sed -i '/payload:/d' /tmp/china_ip_route.list 2>/dev/null
-		sed -i '/^ \{0,\}#/d' /tmp/china_ip_route.list 2>/dev/null
-		echo "create china_ip_route hash:net family inet hashsize 1024 maxelem 65536" >/koolshare/res/china_ip_route.ipset
-		awk '!/^$/&&!/^#/{printf("add china_ip_route %s'" "'\n",$0)}' /tmp/china_ip_route.list >>/koolshare/res/china_ip_route.ipset
-		rm -rf /tmp/china_ip_route.list 2>/dev/null
-	fi
-	ipset -! flush china_ip_route 2>/dev/null
-	ipset -! restore </koolshare/res/china_ip_route.ipset 2>/dev/null
-
-	if [ $(ipv6_mode) == "true" ]; then
-		if [ ! -f "/koolshare/res/china_ip_route6.ipset" ]; then
-			echo_date "创建大陆IP绕行ipv6-ipset规则集" >> $LOG_FILE
-			cp /koolshare/merlinclash/yaml_basic/ChinaIPv6.yaml /tmp/china_ip_route6.list 2>/dev/null
-			sed -i "s/'//g" /tmp/china_ip_route6.list 2>/dev/null
-			sed -i "s/^ \{0,\}- //g" /tmp/china_ip_route6.list 2>/dev/null
-			sed -i '/payload:/d' /tmp/china_ip_route6.list 2>/dev/null
-			sed -i '/^ \{0,\}#/d' /tmp/china_ip_route6.list 2>/dev/null
-			echo "create china_ip_route6 hash:net family inet6" >/koolshare/res/china_ip_route6.ipset
-			awk '!/^$/&&!/^#/{printf("add china_ip_route6 %s'" "'\n",$0)}' /tmp/china_ip_route6.list >>/koolshare/res/china_ip_route6.ipset
-			rm -rf /tmp/china_ip_route6.list 2>/dev/null
-		fi
-		ipset -! flush china_ip_route6 2>/dev/null
-		ipset -! restore </koolshare/res/china_ip_route6.ipset 2>/dev/null
+	if [ "$cirswitch" = 1 ]; then
+		mc_load_china_set china_ip_route inet ChinaIP || return 1
+		case "$tproxymode" in
+			tcp|tcpudp)
+				if [ "$ipv6switch" = 1 ] && [ "$(ipv6_mode)" = true ]; then
+					mc_load_china_set china_ip_route6 inet6 ChinaIPv6 || return 1
+				fi ;;
+		esac
 	fi
 	if [ -f "/koolshare/merlinclash/yaml_basic/ipsetproxy.yaml" ]; then
 		echo_date "开始创建强制转发规则到ipset规则集..." >> $LOG_FILE
@@ -198,7 +198,7 @@ creat_ipset() {
 		echo_date "开始创建强制绕行规则到ipset规则集..." >> $LOG_FILE
 		sh /koolshare/scripts/clash_ipsetproxy.sh 1 ipsetproxyarround
 	fi
-
+	return 0
 }
 
 clean_ipset(){
@@ -898,13 +898,12 @@ apply_nat_rules() {
 		#ip集强制代理
 		iptables -t nat -A merlinclash_NOR -p tcp -m set --match-set ipset_proxy dst -j REDIRECT --to-ports $proxy_port
 		iptables -t nat -A merlinclash_NOR -p tcp -j REDIRECT --to-ports $proxy_port
-		# 创建redirhost大陆白名单模式nat rule
-
-		iptables -t nat -N merlinclash_CHN
-		echo_date "创建【nat】表【merlinclash_CHN】链" >> $LOG_FILE
-		#ip集强制代理
-		iptables -t nat -A merlinclash_CHN -p tcp -m set --match-set ipset_proxy dst -j REDIRECT --to-ports $proxy_port
-		iptables -t nat -A merlinclash_CHN -p tcp -m set ! --match-set china_ip_route dst -j REDIRECT --to-ports $proxy_port
+		if [ "$cirswitch" = 1 ]; then
+			iptables -t nat -N merlinclash_CHN
+			echo_date "创建【nat】表【merlinclash_CHN】链" >> $LOG_FILE
+			iptables -t nat -A merlinclash_CHN -p tcp -m set --match-set ipset_proxy dst -j REDIRECT --to-ports $proxy_port
+			iptables -t nat -A merlinclash_CHN -p tcp -m set ! --match-set china_ip_route dst -j REDIRECT --to-ports $proxy_port || return 1
+		fi
 
 		if [ "$tproxymode" == "udp" ]; then
 			echo_date "开启【TProxy UDP】转发，将创建相关iptable规则" >> $LOG_FILE
@@ -1375,7 +1374,6 @@ write_update_yaml_cron(){
 
 	if [ -n "$yamlname" ] && echo "$yamlname" | grep -q '^AP_' && [ -f "${yaml_dlinks_file}" ];then
 		sed -i '/autoupdate/d' /var/spool/cron/crontabs/* >/dev/null 2>&1
-		sed -i '/autologdel/d' /var/spool/cron/crontabs/* >/dev/null 2>&1
 
 		if [ "$mcenable" == "1" ] && [ "${clash_process_started}" = "1" ]; then
 			update_time=$(awk -F',' '{print $1; exit}' "${yaml_dlinks_file}")
@@ -1383,17 +1381,14 @@ write_update_yaml_cron(){
 				86400)
 					echo_date "设置每天凌晨5点，更新订阅配置" >> $LOG_FILE
 					cru a autoupdate "0 5 * * * /bin/sh /koolshare/scripts/clash_subscribe.sh cron cron"
-					cru a autologdel "0 * * * * /bin/sh /koolshare/scripts/clash_logautodel.sh"
 				;;
 				259200)
 					echo_date "设置每周一周四凌晨5点，更新订阅配置" >> $LOG_FILE
 					cru a autoupdate "0 5 * * 1,4 /bin/sh /koolshare/scripts/clash_subscribe.sh cron cron"
-					cru a autologdel "0 * * * * /bin/sh /koolshare/scripts/clash_logautodel.sh"
 				;;
 				604800)
 					echo_date "设置每周一凌晨5点，更新订阅配置" >> $LOG_FILE
 					cru a autoupdate "0 5 * * 1 /bin/sh /koolshare/scripts/clash_subscribe.sh cron cron"
-					cru a autologdel "0 * * * * /bin/sh /koolshare/scripts/clash_logautodel.sh"
 				;;
 				*)
 					echo_date "未开启定时订阅" >> $LOG_FILE
@@ -1615,7 +1610,7 @@ apply_mc() {
     mc_stage "停止旧核心并清理转发"
     echo_date ------------------------ 🟢开始启动 ------------------------ >> "$LOG_FILE"
     [ -f "$MC/yaml_bak/$yamlname.local" ] || clear_lan_dns
-    [ "$merlinclash_ipt_closeproxy_sw" = 1 ] || creat_ipset
+    [ "$merlinclash_ipt_closeproxy_sw" = 1 ] || creat_ipset || mc_abort_startup
     set_sys
     mc_stage "准备地址集和系统参数"
     echo_date ---------------------- 📌启动Mihomo内核 --------------------- >> "$LOG_FILE"
@@ -1653,6 +1648,7 @@ apply_mc() {
     check_core
     sh /koolshare/scripts/clash_saveacls.sh push push
     kill_cron_job
+    cru a autologdel "0 * * * * /bin/sh /koolshare/scripts/clash_logautodel.sh"
     write_update_yaml_cron
     write_clash_restart_cron_job
     mc_stage "版本、规则及定时任务"
@@ -1685,7 +1681,7 @@ apply_nat() {
 	flush_nat
 	echo_date ---------------------- 📌创建ipset规则 ---------------------- >> $LOG_FILE
 	clean_ipset
-    [ "$merlinclash_ipt_closeproxy_sw" = 1 ] || creat_ipset
+    [ "$merlinclash_ipt_closeproxy_sw" = 1 ] || creat_ipset || mc_abort_startup
 	[ "${merlinclash_ipt_closeproxy_sw}" != "1" ] && echo_date --------------------- 📌创建iptables规则 -------------------- >> $LOG_FILE
     if [ "$merlinclash_ipt_closeproxy_sw" != 1 ]; then load_nat || return 1; fi
 	restart_dnsmasq && mc_record_live
@@ -1725,8 +1721,7 @@ esac
 case "$ACTION" in
 
 start)
-	#日志自动删除，防止长时间未重启文件过大
-	sh /koolshare/scripts/clash_logautodel.sh
+	sh /koolshare/scripts/clash_logautodel.sh start
 	if [ "${merlinclash_enable}" == "1" ];then
 		if [ "${merlinclash_set_startdelay_sw}" == "1" ]; then
 			sleeptime=${merlinclash_set_startdelay_val}

@@ -8,83 +8,77 @@ LOG_FILE=/tmp/upload/merlinclash_log.txt
 check_backup(){
 	if [ "${merlinclash_bak_set}" != "1" ] && [ "${merlinclash_bak_yaml}" != "1"  ] && [ "${merlinclash_bak_acl}" != "1" ] && [ "${merlinclash_bak_db}" != "1" ] && [ "${merlinclash_bak_rule}" != "1" ] && [ "${merlinclash_bak_dns}" != "1" ] ; then
 		echo_date "❌您未开启任何备份/还原选项，请至少开启一个！！！" >> $LOG_FILE
-		clean
+		if [ "$1" = restore ]; then clean; else http_response failed; fi
 		echo BBABBBBC >> $LOG_FILE
 		exit 1
 	fi
 }
 
 backup_conf(){
-	rm -rf /tmp/clash_backup
-	rm -rf /tmp/mc_backup.tar.gz
-	rm -rf /tmp/upload/mc_backup.tar.gz
-	mkdir -p /tmp/clash_backup
-	echo "1.0" > "/tmp/clash_backup/version"
+	umask 077
+	work=$(mktemp -d /tmp/mc-backup.XXXXXXXX) || { http_response failed; exit 1; }
+	trap 'rm -rf "$work"' EXIT
+	stage="$work/clash_backup"
+	mkdir "$stage" && echo "1.0" > "$stage/version" || { http_response failed; exit 1; }
 	# 备份基础设置
 	if [ "${merlinclash_bak_set}" == "1" ]; then
 		echo_date "备份基础设置" >> $LOG_FILE
-		mkdir -p /tmp/clash_backup/set
-		dbus list merlinclash_set_ | grep -Ev '^merlinclash_set_geo(ip|site)_type=' >> /tmp/clash_backup/set/dbus.txt
-		dbus list merlinclash_ipt_ >> /tmp/clash_backup/set/dbus.txt
-		dbus list merlinclash_select_ >> /tmp/clash_backup/set/dbus.txt
-		cp -rf /koolshare/merlinclash/yaml_basic/head.yaml /tmp/clash_backup/set/
+		mkdir -p "$stage"/set
+		dbus list merlinclash_set_ | grep -Ev '^merlinclash_set_geo(ip|site)_type=' >> "$stage"/set/dbus.txt
+		dbus list merlinclash_ipt_ >> "$stage"/set/dbus.txt
+		dbus list merlinclash_select_ >> "$stage"/set/dbus.txt
+		cp -rf /koolshare/merlinclash/yaml_basic/head.yaml "$stage"/set/
 	fi
 	# 备份订阅配置
 	if [ "${merlinclash_bak_yaml}" == "1" ]; then
 		echo_date "备份订阅配置" >> $LOG_FILE
-		mkdir -p /tmp/clash_backup/yaml
-		dbus list merlinclash_sub_ >> /tmp/clash_backup/yaml/dbus.txt
-		cp -rf /koolshare/merlinclash/yaml_bak/ /tmp/clash_backup/yaml/
-		cp -rf /koolshare/merlinclash/yaml_use/ /tmp/clash_backup/yaml/
-		cp -rf /koolshare/merlinclash/mark/ /tmp/clash_backup/yaml/ >/dev/null 2>&1
+		mkdir -p "$stage"/yaml
+		dbus list merlinclash_sub_ >> "$stage"/yaml/dbus.txt
+		cp -rf /koolshare/merlinclash/yaml_bak "$stage"/yaml/
+		cp -rf /koolshare/merlinclash/yaml_use "$stage"/yaml/
+		cp -rf /koolshare/merlinclash/mark "$stage"/yaml/ >/dev/null 2>&1
 	fi
 	# 备份DNS设置
 	if [ "${merlinclash_bak_dns}" == "1" ]; then
 		echo_date "备份DNS设置" >> $LOG_FILE
-		mkdir -p /tmp/clash_backup/dns
-		dbus list merlinclash_dns_ >> /tmp/clash_backup/dns/dbus.txt
-		cp -rf /koolshare/merlinclash/yaml_dns/ /tmp/clash_backup/dns/
-		cp -rf /koolshare/merlinclash/yaml_basic/sniffer.yaml /tmp/clash_backup/dns/
-		cp -rf /koolshare/merlinclash/yaml_basic/hosts.yaml /tmp/clash_backup/dns/
+		mkdir -p "$stage"/dns
+		dbus list merlinclash_dns_ >> "$stage"/dns/dbus.txt
+		cp -rf /koolshare/merlinclash/yaml_dns "$stage"/dns/
+		cp -rf /koolshare/merlinclash/yaml_basic/sniffer.yaml "$stage"/dns/
+		cp -rf /koolshare/merlinclash/yaml_basic/hosts.yaml "$stage"/dns/
 	fi
 	# 备份规则
 	if [ "${merlinclash_bak_rule}" == "1" ]; then
 		echo_date "备份规则" >> $LOG_FILE
-		mkdir -p /tmp/clash_backup/rule
-		dbus list merlinclash_acl_ >> /tmp/clash_backup/rule/dbus.txt
-		cp -rf /koolshare/merlinclash/rule_custom/ /tmp/clash_backup/rule/
-		cp -rf /koolshare/merlinclash/yaml_basic/ipsetproxyarround.yaml /tmp/clash_backup/rule/ >/dev/null 2>&1
-		cp -rf /koolshare/merlinclash/yaml_basic/ipsetproxy.yaml /tmp/clash_backup/rule/ >/dev/null 2>&1
+		mkdir -p "$stage"/rule
+		dbus list merlinclash_acl_ >> "$stage"/rule/dbus.txt
+		cp -rf /koolshare/merlinclash/rule_custom "$stage"/rule/
+		cp -rf /koolshare/merlinclash/yaml_basic/ipsetproxyarround.yaml "$stage"/rule/ >/dev/null 2>&1
+		cp -rf /koolshare/merlinclash/yaml_basic/ipsetproxy.yaml "$stage"/rule/ >/dev/null 2>&1
 	fi
 	# 备份数据库
 	if [ "${merlinclash_bak_db}" == "1" ]; then
 		echo_date "备份大陆 IP 白名单与缓存" >> $LOG_FILE
-		mkdir -p /tmp/clash_backup/db
-		dbus list merlinclash_db_chnroute_ >> /tmp/clash_backup/db/dbus.txt
-		cp -rf /koolshare/merlinclash/yaml_basic/ChinaIPv6.yaml /tmp/clash_backup/db/
-		cp -rf /koolshare/merlinclash/yaml_basic/ChinaIP.yaml /tmp/clash_backup/db/
-		cp -rf /koolshare/merlinclash/*.db /tmp/clash_backup/db/ >/dev/null 2>&1
+		mkdir -p "$stage"/db
+		dbus list merlinclash_db_chnroute_ >> "$stage"/db/dbus.txt
+		cp -rf /koolshare/merlinclash/yaml_basic/ChinaIPv6.yaml "$stage"/db/
+		cp -rf /koolshare/merlinclash/yaml_basic/ChinaIP.yaml "$stage"/db/
+		cp -rf /koolshare/merlinclash/*.db "$stage"/db/ >/dev/null 2>&1
 	fi
 	# 备份访问控制
 	if [ "${merlinclash_bak_acl}" == "1" ]; then
 		echo_date "备份访问控制" >> $LOG_FILE
-		mkdir -p /tmp/clash_backup/acl
-		dbus list merlinclash_nokpacl_ >> /tmp/clash_backup/acl/dbus.txt
+		mkdir -p "$stage"/acl
+		dbus list merlinclash_nokpacl_ >> "$stage"/acl/dbus.txt
 	fi
 
-	echo_date "备份完成，打包中..." >> $LOG_FILE
-	cd /tmp
-	tar -czf /tmp/mc_backup.tar.gz -C /tmp clash_backup
-	if [ -z "$(cat /tmp/mc_backup.tar.gz)" ]; then
-		echo_date "打包结束，但是内容为空，备份出错..."	>> $LOG_FILE
-		rm -rf /tmp/clash_backup
-		rm -rf /tmp/mc_backup.tar.gz
-		echo BBABBBBC >>  $LOG_FILE
+	echo_date "备份完成，打包中..." >> "$LOG_FILE"
+	if ! tar -czf "$work/mc_backup.tar.gz" -C "$work" clash_backup ||
+	   [ ! -s "$work/mc_backup.tar.gz" ] ||
+	   ! mc_export_file "$work/mc_backup.tar.gz" mc_backup.tar.gz move; then
+		echo_date "备份打包或导出失败" >> "$LOG_FILE"
+		http_response failed
 		exit 1
-	else
-		echo_date "打包完成，导出..." >>  $LOG_FILE
-		mv -f /tmp/mc_backup.tar.gz /tmp/upload/mc_backup.tar.gz
-		rm -rf /tmp/clash_backup
 	fi
 }
 
@@ -203,10 +197,11 @@ restore_run(){
 	cd /tmp
 	echo_date "正在解压..." >> $LOG_FILE
 	tar -zxvf /tmp/mc_backup.tar.gz >/dev/null 2>&1
-	if [ "$?" == "0" ];then
+	result=$?
+	if [ "$result" = 0 ];then
 		echo_date 解压完成！ >> $LOG_FILE
 	else
-		echo_date 解压错误，错误代码："$?"！ >> $LOG_FILE
+		echo_date 解压错误，错误代码："$result"！ >> $LOG_FILE
 		echo_date 估计是错误或者不完整的的压缩包！ >> $LOG_FILE
 		echo_date 删除相关文件并退出... >> $LOG_FILE
 		clean
@@ -221,6 +216,7 @@ restore_run(){
 		bak_VERSION=$(cat /tmp/clash_backup/version)
 		if [ "$bak_VERSION" == "1.0" ]; then
 			restore_conf
+			rm -f /tmp/mc_backup.tar.gz
 			echo_date "✅恭喜！！还原完成！" >> $LOG_FILE
 		else
 			echo_date "❌您的备份文件版本过旧，不支持还原！退出..." >> $LOG_FILE
@@ -241,14 +237,13 @@ restore_run(){
 case $2 in
 backup)
 	echo_date "============= 开始备份 =============" > $LOG_FILE
-	check_backup
+	check_backup backup
 	backup_conf
-	http_response "$1"
 	;;
 restore)
 	echo_date "============= 开始还原 =============" > $LOG_FILE
 	http_response "$1"
-	check_backup
+	check_backup restore
 	if [ -f "/tmp/upload/mc_backup.tar.gz" ]; then
 		echo_date "检测到还原文件..." >> $LOG_FILE
 		restore_run

@@ -87,9 +87,9 @@ func TestTrafficBoundaries(t *testing.T) {
 	}
 	items := make([]any, 25)
 	for i := range items {
-		items[i] = connectionRow(mapping{
-			"id": fmt.Sprint(i), "rulePayload": strings.Repeat("测试", 150),
-			"metadata": mapping{"sourceIP": "192.0.2.1", "host": "test.example"},
+		items[i] = connectionRow(connection{
+			ID: fmt.Sprint(i), RulePayload: strings.Repeat("测试", 150),
+			Metadata: connectionMetadata{SourceIP: "192.0.2.1", Host: "test.example"},
 		})
 	}
 	for offset := 0; offset < len(items); {
@@ -109,12 +109,49 @@ func TestTrafficBoundaries(t *testing.T) {
 func TestConnectionRowPreservesLongColumns(t *testing.T) {
 	payload := strings.Repeat("(DOMAIN-SUFFIX,example.org),", 10)
 	group := strings.Repeat("策略组", 20)
-	row := connectionRow(mapping{
-		"rule":        "AND",
-		"rulePayload": payload,
-		"chains":      []any{"DIRECT", group},
+	row := connectionRow(connection{
+		Rule:        "AND",
+		RulePayload: payload,
+		Chains:      []string{"DIRECT", group},
 	})
 	if row.Rule != "AND "+payload || row.Chain != group+" → DIRECT" {
 		t.Fatal("实时连接快照必须保留完整规则和出口，供拖动列宽后查看")
+	}
+}
+
+func TestCollectionStreaming(t *testing.T) {
+	var response string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, response)
+	}))
+	defer server.Close()
+	c := trafficController{gateway: gateway{controller: strings.TrimPrefix(server.URL, "http://"), secret: "test"}, state: filepath.Join(t.TempDir(), "active")}
+	response = `{"uploadTotal":42,"extra":{"a":[1]},"connections":[{"id":"b","metadata":{"sourceIP":"::1","sourcePort":"7","host":"B.TEST."}},{"id":"a","metadata":{"sourceIP":"::1","sourcePort":"7","host":"a.test"}},{"id":"bad/id"}],"downloadTotal":12}`
+	rows, meta, err := c.connections(trafficRequest{})
+	if err != nil || len(rows) != 2 || rows[0].ID != "a" || rows[1].Source != "[::1]:7" || rows[1].Host != "b.test" ||
+		meta["total"] != 3 || meta["up"] != float64(42) || meta["down"] != float64(12) {
+		t.Fatal(rows, meta, err)
+	}
+	response = `{"connections":null,"memory":1}`
+	if rows, _, err := c.connections(trafficRequest{}); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+	if err := os.WriteFile(c.state, []byte(`{"Host":"a.test","Group":"DIRECT"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const first = `{"type":"Domain","payload":"a.test","proxy":"DIRECT"}`
+	response = `{"rules":[{},` + first + `]}`
+	if active, err := c.currentRule(); active != nil || err != nil {
+		t.Fatal("非首条规则不应生效", active, err)
+	}
+	for _, tail := range []string{",{}", "]", "," + strings.Repeat(" ", 8<<20) + "{}]}"} {
+		response = `{"rules":[` + first + tail
+		if active, err := c.currentRule(); err == nil || active != nil {
+			t.Fatal("不能接受截断或超限的规则响应")
+		}
 	}
 }

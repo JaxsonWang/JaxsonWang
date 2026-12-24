@@ -2,7 +2,7 @@
 
 适用于华硕梅林固件的 [Mihomo](https://github.com/MetaCubeX/mihomo) 管理插件，集成本地 YAML、原始订阅、实时连接和网络诊断
 
-[下载 ARM64 完整安装包](https://raw.githubusercontent.com/JaxsonWang/JaxsonWang/master/Merlin/MerlinClash/release/merlinclash-1.4.17-arm64.tar.gz) · [Mihomo 配置文档](https://wiki.metacubex.one/config/)
+[下载 ARM64 完整安装包](https://raw.githubusercontent.com/JaxsonWang/JaxsonWang/master/Merlin/MerlinClash/release/merlinclash-1.4.18-arm64.tar.gz) · [Mihomo 配置文档](https://wiki.metacubex.one/config/)
 
 ## 快速开始
 

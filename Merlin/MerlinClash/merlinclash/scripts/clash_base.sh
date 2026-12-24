@@ -5,6 +5,21 @@ source $KSROOT/scripts/base.sh
 alias echo_date='echo 【$(date +%Y年%m月%d日\ %X)】:'
 LOG_FILE=/tmp/upload/merlinclash_log.txt
 
+# 导出文件独立命名，延时清理不能覆盖下一次下载或用户上传的还原包
+mc_export_file() {
+    local source="$1" name="$2" id file
+    id=$(/koolshare/merlinclash/bin/mc-helper random 16) || return 1
+    file="/tmp/upload/mc-$id-$name"
+    if [ "$3" = move ]; then
+        mv "$source" "$file" || return 1
+    elif ! cp "$source" "$file"; then
+        rm -f "$file"
+        return 1
+    fi
+    ( sleep 300; rm -f "$file" ) </dev/null >/dev/null 2>&1 &
+    http_response "${file##*/}"
+}
+
 get(){
 	a=$(echo $(dbus get $1))
 	echo $a

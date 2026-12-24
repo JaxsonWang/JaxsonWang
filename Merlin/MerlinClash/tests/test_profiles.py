@@ -434,6 +434,99 @@ rules:
         self.assertEqual(original, (self.source.read_bytes(), self.runtime.read_bytes(), rule_targets()))
         self.assertIsNone(proc.poll())
 
+    def test_status_poll_and_log_retention(self):
+        with (self.scripts / "base.sh").open("a") as base:
+            base.write('perpls() { :; }\nyq() { touch "$ROOT/yq-called"; command yq "$@"; }\n')
+        self.runtime.parent.mkdir()
+        self.runtime.write_text('external-controller: "127.0.0.1:9090"\nsecret: "a@b"\n')
+        out, rc = self.script("clash_status.sh", "running")
+        self.assertEqual((rc, len(out.split("@"))), (0, 3))
+        self.assertFalse((self.root / "yq-called").exists())
+        out, rc = self.script("clash_status.sh", "init")
+        self.assertEqual(out.split("@")[2:5], ["127.0.0.1:9090", "9090", "a%40b"])
+        log = self.upload / "merlinclash_log.txt"
+        lines = [f"event {i}\n" for i in range(550)]
+        log.write_text("".join(lines))
+        lock = self.root / "merlinclash.apply"
+        lock.mkdir()
+        self.script("clash_logautodel.sh")
+        self.assertEqual(log.read_text(), "".join(lines))
+        lock.rmdir()
+        self.script("clash_logautodel.sh")
+        self.assertEqual(log.read_text(), "".join(lines[-500:]))
+
+    def test_export_cleanup_and_upload_isolation(self):
+        import tarfile
+        with (self.scripts / "base.sh").open("a") as base:
+            base.write('sleep() { command sleep 1; }\n')
+        upload = self.upload / "mc_backup.tar.gz"
+        upload.write_bytes(b"restore")
+        self.runtime.parent.mkdir()
+        self.runtime.write_text(SOURCE)
+        (self.root / "clash_run.log").write_text("event\n")
+        files = []
+        for script, action, name in [
+            ("clash_backup.sh", "backup", "mc_backup.tar.gz"),
+            ("clash_outputlog.sh", "export", "clash_run.log"),
+            ("clash_downyamlsel.sh", "downyaml", "demo.yaml"),
+        ]:
+            out, rc = self.script(script, action, merlinclash_bak_yaml="1", merlinclash_set_yamlsel_edit="demo")
+            self.assertEqual(rc, 0, out)
+            self.assertRegex(out, "^result=mc-[0-9a-f]{32}-")
+            file = self.upload / out.removeprefix("result=")
+            self.assertTrue(file.name.endswith("-" + name))
+            files.append(file)
+            if action == "backup":
+                with tarfile.open(file) as archive:
+                    self.assertEqual(archive.extractfile("clash_backup/version").read(), b"1.0\n")
+                    for folder in ("yaml_bak", "yaml_use"):
+                        self.assertEqual(archive.extractfile(f"clash_backup/yaml/{folder}/demo.yaml").read(), SOURCE.encode())
+            else:
+                self.assertEqual(file.read_text(), SOURCE if action == "downyaml" else "event\n")
+        self.assertFalse(list(self.root.glob("mc-backup.*")))
+        for _ in range(40):
+            if not any(f.exists() for f in files):
+                break
+            time.sleep(.05)
+        self.assertFalse(any(f.exists() for f in files))
+        self.assertEqual(upload.read_bytes(), b"restore")
+        self.assertEqual(self.runtime.read_text(), SOURCE)
+        self.assertEqual((self.root / "clash_run.log").read_text(), "event\n")
+
+    def test_bypass_ipsets_follow_forwarding_mode(self):
+        config = (self.scripts / "clash_config.sh").read_text()
+        functions = config[config.index("mc_load_china_set()"):config.index("clean_ipset()")]
+        (self.root / "res").mkdir()
+        script = self.scripts / "ipsets.sh"
+        script.write_text(functions + """
+MC="$ROOT/merlinclash"
+LOG_FILE="$ROOT/log"
+echo_date() { :; }
+mc_try_module() { :; }
+get_wan0_cidr() { :; }
+ipv6_mode() { echo true; }
+ip() { :; }
+ipset() {
+    if [ "$2" = restore ]; then
+        awk 'NR == 1 { print $2 } END {print NR-1}'
+        [ "$FAIL" != 1 ]
+    fi
+}
+creat_ipset
+""")
+        def expected(name, source):
+            count = sum(line.strip().startswith("- ") for line in (self.home / "yaml_basic" / source).read_text().splitlines())
+            return f"{name}\n{count}"
+
+        v4 = expected("china_ip_route", "ChinaIP.yaml")
+        v6 = expected("china_ip_route6", "ChinaIPv6.yaml")
+        for enabled, ipv6, mode, output in [
+            ("0", "1", "tcpudp", ""), ("1", "1", "closed", v4), ("1", "1", "udp", v4),
+            ("1", "0", "tcp", v4), ("1", "1", "tcpudp", v4 + "\n" + v6),
+        ]:
+            self.assertEqual(self.script("ipsets.sh", cirswitch=enabled, ipv6switch=ipv6, tproxymode=mode), (output, 0))
+        self.assertNotEqual(self.script("ipsets.sh", cirswitch="1", FAIL="1")[1], 0)
+
     def test_live_traffic(self):
         proc = self.start_traffic()
         original = self.source.read_bytes(), self.runtime.read_bytes()

@@ -2,19 +2,7 @@
 
 export KSROOT=/koolshare
 source $KSROOT/scripts/base.sh
-eval $(dbus export merlinclash_)
 alias echo_date='echo 【$(date +%Y年%m月%d日\ %X)】:'
-
-#==============================
-# 工具函数
-#==============================
-yamlpath="/koolshare/merlinclash/yaml_use/$merlinclash_set_yamlsel_start.yaml"
-
-porttmp=$(yq eval ".mixed-port" "$yamlpath" 2>/dev/null)
-if [ -z "$porttmp" ] || [ "$porttmp" == "null" ]; then
-    porttmp=$(yq eval ".port" "$yamlpath" 2>/dev/null)
-fi
-
 
 get_dbus() {
     dbus get "$1"
@@ -51,7 +39,7 @@ get_watchdog_status() {
 
 # 获取 YAML 面板信息
 get_yaml_info() {
-    local yaml_name=$(get_dbus merlinclash_set_yamlsel_start)
+    local yaml_name="$1"
 
     if [ -f "$yamlpath" ]; then
         panel_host_port=$(yq eval '.external-controller' "$yamlpath")
@@ -71,7 +59,9 @@ get_yaml_info() {
 # 获取规则版本信息
 get_rule_version() {
     rule_version="<span style='color: gold'>当前版本：s0</span>"
-    local cirtag=$(ipset list china_ip_route | wc -l)
+    local cirtag
+    [ "$(get_dbus merlinclash_set_chnroute_sw)" = 1 ] || return 0
+    cirtag=$(ipset list china_ip_route -t 2>/dev/null | awk '/^Number of entries:/ {print $NF}')
 	if [ -n "$cirtag" ]; then
         dbus set merlinclash_db_chnroute_num=$cirtag
 	else
@@ -153,12 +143,21 @@ get_ip_info() {
 #==============================
 case "$2" in
     init)
+        name=$(get_dbus merlinclash_set_yamlsel_start)
+        yamlpath="/koolshare/merlinclash/yaml_use/$name.yaml"
         get_clash_status
         get_watchdog_status
-        get_yaml_info
+        get_yaml_info "$name"
         get_rule_version
 
-        if [ "$merlinclash_set_mixport_sw" = "1" ] && [ -n "$porttmp" ] && [ "$porttmp" != "null" ]; then
+        porttmp=
+        if [ "$(get_dbus merlinclash_set_mixport_sw)" = "1" ]; then
+            porttmp=$(yq eval '.mixed-port' "$yamlpath" 2>/dev/null)
+            if [ -z "$porttmp" ] || [ "$porttmp" = null ]; then
+                porttmp=$(yq eval '.port' "$yamlpath" 2>/dev/null)
+            fi
+        fi
+        if [ -n "$porttmp" ] && [ "$porttmp" != "null" ]; then
             # 创建临时文件，用于存储返回值
             tempfile1="/tmp/mc_ip_tempfile1_$$.tmp"
             tempfile2="/tmp/mc_ip_tempfile2_$$.tmp"

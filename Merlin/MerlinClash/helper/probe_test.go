@@ -98,15 +98,15 @@ func TestNoAssumedTargetOrProxy(t *testing.T) {
 }
 
 func TestAnomalyAndBatchBoundaries(t *testing.T) {
-	item := mapping{"start": time.Now().Add(-time.Minute).Format(time.RFC3339Nano), "upload": float64(30), "metadata": mapping{"network": "tcp"}}
+	item := connection{Start: time.Now().Add(-time.Minute).Format(time.RFC3339Nano), Upload: 30, Metadata: connectionMetadata{Network: "tcp"}}
 	if connectionRow(item).Issue != "疑似无响应" {
 		t.Fatal("未识别疑似无响应")
 	}
-	item["download"] = float64(12)
+	item.Download = 12
 	if connectionRow(item).Issue != "" {
 		t.Fatal("正常连接被标为异常")
 	}
-	item["chains"] = []any{"REJECT", "group"}
+	item.Chains = []string{"REJECT", "group"}
 	if connectionRow(item).Issue != "已拒绝" {
 		t.Fatal("拒绝未识别")
 	}

@@ -228,6 +228,7 @@
 			var log_count = 0;
 			var select_count = 0;
 			var init_count = 0;
+			var statusTimer, statusPending = false;
 			var init_hostcount = 0;
 			var init_aclcount = 0;
 			var init_advancedcount = 0;
@@ -292,6 +293,10 @@
 						event.preventDefault();
 						if (!event.repeat) this.click();
 					}
+				});
+				document.addEventListener("visibilitychange", function() {
+					clearTimeout(statusTimer);
+					if (!document.hidden && db_merlinclash.merlinclash_enable === "1") get_clash_status_front();
 				});
 				// 初始化获取Dbus值
 				get_dbus_data();
@@ -877,6 +882,8 @@
 
 	}
 	function get_clash_status_front() {
+		clearTimeout(statusTimer);
+		if (document.hidden || statusPending) return;
 		if (db_merlinclash['merlinclash_enable'] != "1") {
 			E("clash_state1").innerHTML = "内核启动时间 - " + "Waiting...";
 			E("clash_state2").innerHTML = "内核进程 - " + "Waiting...";
@@ -895,6 +902,7 @@
 			"running"
 			];
 		}
+		statusPending = true;
 		intoQueue({
 			type: "POST",
 			url: "/_api/",
@@ -965,7 +973,10 @@
 						E("clash_state3").innerHTML = arr[1];
 					}
 				}
-				setTimeout("get_clash_status_front();", 5000);
+			},
+			complete: function() {
+				statusPending = false;
+				if (!document.hidden) statusTimer = setTimeout(get_clash_status_front, 5000);
 			}
 		});
 	}
@@ -1088,6 +1099,19 @@
 	}
 
 	//------------------------------------导出全局数据 BEGIN--------------------------------------------
+	function downloadExport(response, name) {
+		const file = response.result;
+		const match = typeof file === "string" && file.match(/^mc-[0-9a-f]{32}-(.+)$/);
+		if (!match || match[1] !== name) {
+			mcMessage("导出失败，请查看插件日志");
+			return;
+		}
+		const link = document.createElement("a");
+		link.href = "/_temp/" + file;
+		link.download = name;
+		link.click();
+	}
+
 	function down_clashdata(arg) {
 		var id = parseInt(Math.random() * 100000000)
 		var dbus_post = {};
@@ -1105,19 +1129,11 @@
 			cache:false,
 			data: JSON.stringify(postData),
 			dataType: "json",
-			success: function(response){
-				if(response.result == id){
-					if(arg == "backup"){
-						var downloadA = document.createElement('a');
-						var josnData = {};
-						var a = "http://"+window.location.hostname+"/_temp/"+"mc_backup.tar.gz"
-						var blob = new Blob([JSON.stringify(josnData)],{type : 'application/json'});
-						downloadA.href = a;
-						downloadA.download = "mc_backup.tar.gz";
-						downloadA.click();
-						window.URL.revokeObjectURL(downloadA.href);
-					}
-				}
+			success: function(response) {
+				downloadExport(response, "mc_backup.tar.gz");
+			},
+			error: function() {
+				mcMessage("未收到路由器响应，请重试");
 			}
 		});
 	}
@@ -1691,16 +1707,10 @@
 			data: JSON.stringify(postData),
 			dataType: "json",
 			success: function(response) {
-				if(response.result == id){
-					var downloadA = document.createElement('a');
-					var josnData = {};
-					var a = "http://"+window.location.hostname+"/_temp/"+"clash_run.log"
-					var blob = new Blob([JSON.stringify(josnData)],{type : 'application/json'});
-					downloadA.href = a;
-					downloadA.download = "clash_run.log";
-					downloadA.click();
-					window.URL.revokeObjectURL(downloadA.href);
-				}
+				downloadExport(response, "clash_run.log");
+			},
+			error: function() {
+				mcMessage("未收到路由器响应，请重试");
 			}
 		});
 	}

@@ -273,3 +273,42 @@ test("完整启动成功后倒计时一秒，失败保留日志，其他任务�
     assert.deepEqual(run("[启动耗时] 预检失败"), ["关闭", 0]);
     assert.deepEqual(run("订阅完成"), ["自动关闭（5）", 1]);
 });
+
+test("状态请求在隐藏时暂停，重复唤醒不叠加请求或定时器", () => {
+    const requests = [], timers = new Set();
+    const context = {
+        document: {hidden: false},
+        setTimeout(callback) { timers.add(callback); return callback; },
+        clearTimeout(callback) { timers.delete(callback); }
+    };
+    vm.runInNewContext(scripts[0], context);
+    context.db_merlinclash.merlinclash_enable = "1";
+    context.intoQueue = request => requests.push(request);
+    context.get_clash_status_front();
+    context.get_clash_status_front();
+    assert.equal(requests.length, 1);
+    context.document.hidden = true;
+    requests[0].complete();
+    context.get_clash_status_front();
+    assert.equal(timers.size, 0);
+    assert.equal(requests.length, 1);
+    context.document.hidden = false;
+    context.get_clash_status_front();
+    requests[1].complete();
+    assert.equal(timers.size, 1);
+});
+
+test("下载只使用本次响应的导出文件，保留原下载名称", () => {
+    const downloads = [];
+    const context = {document: {createElement: () => ({click() { downloads.push([this.href, this.download]); }})}};
+    vm.runInNewContext(scripts[0], context);
+    let errors = 0;
+    context.mcMessage = () => errors++;
+    const name = "mc_backup.tar.gz";
+    const file = "mc-" + "1".repeat(32) + "-" + name;
+    context.downloadExport({result: file}, name);
+    context.downloadExport({result: "failed"}, name);
+    context.downloadExport({result: file}, "clash_run.log");
+    assert.deepEqual(downloads, [["/_temp/" + file, name]]);
+    assert.equal(errors, 2);
+});

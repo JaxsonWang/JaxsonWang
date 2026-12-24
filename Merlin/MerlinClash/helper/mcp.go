@@ -58,7 +58,7 @@ func (g gateway) call(method, path string, body mapping) (mapping, error) {
 	return g.callContext(context.Background(), method, path, body)
 }
 
-func (g gateway) callContext(ctx context.Context, method, path string, body mapping) (mapping, error) {
+func (g gateway) request(ctx context.Context, method, path string, body mapping) (*http.Response, error) {
 	var data []byte
 	if body != nil {
 		data, _ = json.Marshal(body)
@@ -69,7 +69,11 @@ func (g gateway) callContext(ctx context.Context, method, path string, body mapp
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+g.secret)
-	resp, err := localClient.Do(req)
+	return localClient.Do(req)
+}
+
+func (g gateway) callContext(ctx context.Context, method, path string, body mapping) (mapping, error) {
+	resp, err := g.request(ctx, method, path, body)
 	if err != nil {
 		return nil, err
 	}
