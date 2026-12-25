@@ -5,8 +5,9 @@ export PATH
 umask 077
 
 BINARY=/koolshare/bin/loopback
-STATE=/tmp/loopback
-LOCK=/tmp/loopback.lock
+# 软件中心会在安装结束时删除解包目录 /tmp/loopback
+STATE=/tmp/loopback.run
+LOCK=/tmp/loopback.service.lock
 TUN=ssloop0
 PEER=10.7.0.1/32
 TABLE=10701
@@ -57,22 +58,47 @@ running() {
     return 1
 }
 
-lock() {
-    if ! mkdir "$LOCK" 2>/dev/null; then
-        owner=$(cat "$LOCK/pid" 2>/dev/null)
-        case "$owner" in ''|*[!0-9]*) return 1 ;; esac
-        kill -0 "$owner" 2>/dev/null && return 1
-        rm -f "$LOCK/pid"
-        rmdir "$LOCK" 2>/dev/null || return 1
-        mkdir "$LOCK" 2>/dev/null || return 1
-    fi
-    echo "$$" > "$LOCK/pid"
-    trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT
-    trap 'exit 1' HUP INT TERM
+# 本机固件没有 timeout，cru 内部的 nvram 读取可能一直等不到响应
+firmware_call() {
+    "$@" 9>&- &
+    request_pid=$!
+    (
+        sleep 8 2>/dev/null &
+        timer=$!
+        trap 'kill "$timer" 2>/dev/null; wait "$timer" 2>/dev/null; exit 0' TERM
+        wait "$timer" || exit 1
+        # 只处理与监视器同一父进程的本次调用，不能按名称批量结束 nvram
+        read -r _ _ _ parent _ < /proc/self/stat || exit 1
+        read -r _ _ _ owner _ < "/proc/$request_pid/stat" || exit 0
+        [ "$owner" = "$parent" ] || exit 0
+        echo "回环服务等待 $1 $2 超时" >&2
+        if [ "$1" = cru ]; then
+            # 先暂停 cru，避免它在用户名读取失败后继续写入定时任务文件
+            kill -STOP "$request_pid" 2>/dev/null || exit 0
+            for stat in /proc/[0-9]*/stat; do
+                read -r child name _ owner _ 2>/dev/null < "$stat" || continue
+                if [ "$owner" = "$request_pid" ] && [ "$name" = "(nvram)" ]; then
+                    kill -KILL "$child" 2>/dev/null || :
+                fi
+            done
+        fi
+        kill -KILL "$request_pid" 2>/dev/null || :
+    ) 9>&- >/dev/null &
+    watcher=$!
+    wait "$request_pid"
+    result=$?
+    kill "$watcher" 2>/dev/null || :
+    wait "$watcher" 2>/dev/null || :
+    return "$result"
+}
+
+register_task() {
+    firmware_call cru a Loopback '* * * * * /koolshare/scripts/loopback_service.sh reconcile >>/tmp/loopback.log 2>&1' ||
+        fail "无法注册回环恢复任务"
 }
 
 load_lan() {
-    lan_if=$(nvram get lan_ifname)
+    lan_if=$(firmware_call nvram get lan_ifname) || { fail "读取主 LAN 接口失败"; return 1; }
     [ -n "$lan_if" ] || { fail "无法读取主 LAN 接口"; return 1; }
     lan_cidr=$(ip -4 addr show dev "$lan_if" | awk '$1 == "inet" {print $2; exit}')
     [ -n "$lan_cidr" ] || { fail "主 LAN 接口没有 IPv4 地址"; return 1; }
@@ -323,7 +349,8 @@ start_runtime() {
     echo "$remote_if" > "$STATE/remote_if"
     echo "$remote_client" > "$STATE/remote_client"
     allocate_preferences || { stop_runtime; return 1; }
-    "$BINARY" --tun-name "$TUN" >> /tmp/loopback.log 2>&1 &
+    # 常驻进程不能继承管理脚本的操作锁
+    "$BINARY" --tun-name "$TUN" 9>&- >> /tmp/loopback.log 2>&1 &
     child_pid=$!
     echo "$child_pid" > "$STATE/pid"
     tries=0
@@ -383,13 +410,17 @@ case "$action" in
     start|stop|restart|boot|reconcile|shutdown) ;;
     *) echo "Usage: $0 {status|start|stop|restart|boot|reconcile|shutdown}" >&2; exit 2 ;;
 esac
-lock || { echo "回环服务正在执行另一个操作" >&2; exit 1; }
+# 固定同一个 inode，关闭文件描述符时由内核释放锁
+exec 9>>"$LOCK"
+if ! flock -n 9; then
+    echo "回环服务正在执行另一个操作" >&2
+    exit 1
+fi
 case "$action" in
     start|restart)
         if [ "$action" = restart ]; then stop_runtime || exit 1; fi
         if start_runtime; then
-            if ! cru a Loopback '* * * * * /koolshare/scripts/loopback_service.sh reconcile >>/tmp/loopback.log 2>&1'; then
-                fail "无法注册回环恢复任务"
+            if ! register_task; then
                 stop_runtime
                 exit 1
             fi
@@ -398,20 +429,23 @@ case "$action" in
             exit 1
         fi
         ;;
-    stop)
-        dbus set loopback_enable=0
-        cru d Loopback
+    stop|shutdown)
+        # 旧版覆盖安装时，沿用旧状态清理已分配的路由优先级
+        if [ "$action" = shutdown ] && [ ! -d "$STATE" ] && [ -f /tmp/loopback/lan_if ]; then
+            STATE=/tmp/loopback
+        fi
+        firmware_call cru d Loopback || { fail "无法移除回环恢复任务"; exit 1; }
+        if [ "$action" = stop ]; then dbus set loopback_enable=0; fi
         stop_runtime || exit 1
-        dbus remove loopback_error || :
-        dbus remove loopback_remote_error || :
-        ;;
-    shutdown)
-        cru d Loopback
-        stop_runtime
+        if [ "$action" = stop ]; then
+            dbus remove loopback_error || :
+            dbus remove loopback_remote_error || :
+        fi
         ;;
     boot|reconcile)
         [ "$(dbus get loopback_enable)" = 1 ] || exit 0
-        cru a Loopback '* * * * * /koolshare/scripts/loopback_service.sh reconcile >>/tmp/loopback.log 2>&1' || exit 1
+        # 定时检查由已登记的任务触发，不能在持锁期间每分钟重写自身
+        if [ "$action" = boot ]; then register_task || exit 1; fi
         start_runtime || exit 1
         ;;
 esac

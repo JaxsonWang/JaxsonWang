@@ -17,6 +17,6 @@ for key in name title description author tags version install; do
     dbus remove "softcenter_module_loopback_$key" || :
 done
 rm -f /tmp/loopback.log
-rmdir /tmp/loopback 2>/dev/null || :
+rmdir /tmp/loopback.run 2>/dev/null || :
 rm -f /koolshare/scripts/uninstall_loopback.sh
 echo "回环助手已卸载"

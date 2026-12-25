@@ -154,7 +154,7 @@
     <td valign="top"><div id="tabMenu" class="submenuBlock"></div>
       <table id="FormTitle" width="760" border="0" cellpadding="5" cellspacing="0" class="FormTitle"><tr><td bgcolor="#4D595D" valign="top">
         <div class="heading">
-          <div class="formfonttitle">回环助手 - 0.2.2</div>
+          <div class="formfonttitle">回环助手 - 0.2.3</div>
           <a href="/Module_Softcenter.asp" title="返回软件中心"><img src="/images/backprev.png" alt="返回软件中心"></a>
         </div>
         <div class="splitLine"></div>
